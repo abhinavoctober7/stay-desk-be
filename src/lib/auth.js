@@ -8,10 +8,14 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7 // 7 days
 export const SESSION_COOKIE = "session_token"
 
 // --- Cookie plumbing ----------------------------------------------------------
+// Frontend (Vercel) and backend (Render) live on different sites, so the
+// session cookie must be SameSite=None (which requires Secure) to survive a
+// cross-site fetch. Local dev keeps Lax since localhost:5173 -> localhost:4000
+// is cross-origin but same-site.
 export function setAuthCookie(res, token) {
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: env.isProduction ? "none" : "lax",
     secure: env.isProduction,
     path: "/",
     maxAge: SESSION_TTL_SECONDS * 1000,
@@ -19,7 +23,13 @@ export function setAuthCookie(res, token) {
 }
 
 export function clearAuthCookie(res) {
-  res.cookie(SESSION_COOKIE, "", { httpOnly: true, path: "/", maxAge: 0 })
+  res.cookie(SESSION_COOKIE, "", {
+    httpOnly: true,
+    sameSite: env.isProduction ? "none" : "lax",
+    secure: env.isProduction,
+    path: "/",
+    maxAge: 0,
+  })
 }
 
 // --- Session reads ------------------------------------------------------------
