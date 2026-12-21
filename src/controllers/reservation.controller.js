@@ -1,0 +1,256 @@
+import crypto from "crypto"
+import Property from "../models/Property.js"
+import Room from "../models/Room.js"
+import Guest from "../models/Guest.js"
+import Reservation from "../models/Reservation.js"
+
+function badRequest(res, error) {
+  return res.status(400).json({ error })
+}
+
+async function requireOwnedProperty(req, propertyId) {
+  if (!propertyId) return null
+  return Property.findOne({ _id: propertyId, tenantId: req.auth.tenantId }).lean()
+}
+
+function parseDate(value) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+function nightsBetween(checkIn, checkOut) {
+  return Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24))
+}
+
+async function generateReservationCode() {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = `RES-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`
+    const existing = await Reservation.findOne({ reservationCode: code }).select("_id").lean()
+    if (!existing) return code
+  }
+  throw Object.assign(new Error("Could not generate a unique reservation code."), { status: 500 })
+}
+
+// PRD.md §4.4 "Prevent conflicting room allocations" — a room can't be
+// allocated to two non-cancelled reservations over overlapping date ranges.
+async function findConflictingReservation({ roomId, checkInDate, checkOutDate, excludeReservationId }) {
+  const query = {
+    "rooms.roomId": roomId,
+    status: { $ne: "cancelled" },
+    checkInDate: { $lt: checkOutDate },
+    checkOutDate: { $gt: checkInDate },
+  }
+  if (excludeReservationId) query._id = { $ne: excludeReservationId }
+  return Reservation.findOne(query).select("_id reservationCode").lean()
+}
+
+function computePricing({ rooms, nights, taxConfig }) {
+  const subtotal = rooms.reduce((sum, room) => sum + room.nightlyRate * nights, 0)
+  const taxAmount = (taxConfig ?? []).reduce((sum, tax) => {
+    return sum + (tax.type === "percentage" ? (subtotal * tax.rate) / 100 : tax.rate)
+  }, 0)
+  return { subtotal, taxAmount, totalAmount: subtotal + taxAmount }
+}
+
+// Shared by every handler that returns a full reservation (get/cancel/check-in/
+// check-out) so the frontend's detail view always receives the same shape.
+const RESERVATION_DETAIL_POPULATE = [
+  { path: "guestId" },
+  { path: "rooms.roomId", select: "roomNumber floor" },
+  { path: "rooms.roomTypeId", select: "name" },
+  { path: "rooms.guestIds", select: "name phone" },
+  { path: "createdBy", select: "name phoneNumber" },
+  { path: "history.by", select: "name phoneNumber" },
+]
+
+export async function listReservations(req, res) {
+  const { propertyId, status, search = "", from, to } = req.query
+  if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
+
+  const query = { tenantId: req.auth.tenantId, propertyId }
+  if (status) query.status = status
+
+  // Overlap filter: reservations whose stay intersects [from, to].
+  const fromDate = from ? parseDate(from) : null
+  const toDate = to ? parseDate(to) : null
+  if (toDate) query.checkInDate = { $lte: toDate }
+  if (fromDate) query.checkOutDate = { $gte: fromDate }
+
+  const term = String(search).trim()
+  if (term) {
+    const regex = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+    const matchingGuests = await Guest.find({ tenantId: req.auth.tenantId, $or: [{ name: regex }, { phone: regex }] })
+      .select("_id")
+      .lean()
+    query.$or = [{ reservationCode: regex }, { guestId: { $in: matchingGuests.map((g) => g._id) } }]
+  }
+
+  const reservations = await Reservation.find(query)
+    .populate("guestId", "name phone email")
+    .populate("rooms.roomId", "roomNumber")
+    .populate("rooms.roomTypeId", "name")
+    .sort({ checkInDate: -1 })
+    .lean()
+
+  res.json({ reservations })
+}
+
+export async function getReservation(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+    .populate(RESERVATION_DETAIL_POPULATE)
+    .lean()
+  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
+  res.json({ reservation })
+}
+
+export async function createReservation(req, res) {
+  const { propertyId, guestId, guest, checkInDate: checkInRaw, checkOutDate: checkOutRaw, rooms, advancePaid } =
+    req.body ?? {}
+
+  const property = await requireOwnedProperty(req, propertyId)
+  if (!property) return res.status(404).json({ error: "Property not found." })
+
+  const checkInDate = parseDate(checkInRaw)
+  const checkOutDate = parseDate(checkOutRaw)
+  if (!checkInDate || !checkOutDate) return badRequest(res, "Select valid check-in and check-out dates.")
+  if (checkOutDate <= checkInDate) return badRequest(res, "Check-out date must be after check-in date.")
+
+  if (!Array.isArray(rooms) || rooms.length === 0) return badRequest(res, "Select at least one room.")
+
+  const roomIds = rooms.map((r) => r.roomId)
+  const roomDocs = await Room.find({
+    _id: { $in: roomIds },
+    tenantId: req.auth.tenantId,
+    propertyId,
+    status: "active",
+  }).lean()
+  const roomDocById = new Map(roomDocs.map((r) => [String(r._id), r]))
+
+  const reservationRooms = []
+  for (const row of rooms) {
+    const roomDoc = roomDocById.get(String(row.roomId))
+    if (!roomDoc) return badRequest(res, "One or more selected rooms are invalid.")
+
+    const nightlyRate = row.nightlyRate === "" || row.nightlyRate == null ? null : Number(row.nightlyRate)
+    if (!Number.isFinite(nightlyRate) || nightlyRate < 0) return badRequest(res, "Enter a valid nightly rate for every room.")
+
+    const conflict = await findConflictingReservation({ roomId: roomDoc._id, checkInDate, checkOutDate })
+    if (conflict) return badRequest(res, `Room ${roomDoc.roomNumber} is already booked for these dates (${conflict.reservationCode}).`)
+
+    reservationRooms.push({ roomId: roomDoc._id, roomTypeId: roomDoc.roomTypeId, nightlyRate, guestIds: [] })
+  }
+
+  let guestDoc = null
+  if (guestId) {
+    guestDoc = await Guest.findOne({ _id: guestId, tenantId: req.auth.tenantId })
+    if (!guestDoc) return badRequest(res, "Select a valid guest.")
+  } else if (guest?.name) {
+    guestDoc = await Guest.create({
+      tenantId: req.auth.tenantId,
+      name: String(guest.name).trim(),
+      email: guest.email ? String(guest.email).trim().toLowerCase() : null,
+      phone: guest.phone ? String(guest.phone).trim() : null,
+      nationality: guest.nationality ? String(guest.nationality).trim() : null,
+    })
+  } else {
+    return badRequest(res, "Select an existing guest or enter new guest details.")
+  }
+
+  const nights = nightsBetween(checkInDate, checkOutDate)
+  const { subtotal, taxAmount, totalAmount } = computePricing({ rooms: reservationRooms, nights, taxConfig: property.taxConfig })
+
+  const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
+  if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
+
+  const reservationCode = await generateReservationCode()
+
+  const reservation = await Reservation.create({
+    tenantId: req.auth.tenantId,
+    propertyId,
+    reservationCode,
+    guestId: guestDoc._id,
+    status: "confirmed",
+    checkInDate,
+    checkOutDate,
+    rooms: reservationRooms,
+    pricing: { subtotal, taxAmount, totalAmount, currency: property.currency || "INR" },
+    advancePaid: advance,
+    balanceDue: Math.max(0, totalAmount - advance),
+    createdBy: req.auth.userId ?? null,
+    history: [{ action: "created", by: req.auth.userId ?? null }],
+  })
+
+  res.json({ reservation })
+}
+
+export async function cancelReservation(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
+  // Once checked in, the guest is in the room — that's a checkout, not a
+  // cancellation (and PRD.md §7 "A reservation cannot be checked out without
+  // an appropriate check-in" implies the reverse direction is final too).
+  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed reservation can be cancelled.")
+
+  const { reason } = req.body ?? {}
+  reservation.status = "cancelled"
+  reservation.cancellationReason = reason ? String(reason).trim() : null
+  reservation.history.push({ action: "cancelled", by: req.auth.userId ?? null, note: reservation.cancellationReason })
+  await reservation.save()
+
+  // Populate the same shape as getReservation — the frontend reuses the same
+  // detail view/component for both the initial load and the post-action state.
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+
+  res.json({ reservation })
+}
+
+// PRD.md §4.2's two narrow automatic room-status exceptions — everything
+// else about housekeeping status stays authorized-user-manual (see Room.js /
+// room.controller.js updateRoomStatus). Minimal check-in/check-out actions
+// only; the full Guest Check-in/Out module (PRD.md §4.5 — ID capture, stay
+// extensions, additional charges, final invoices) is a separate, unbuilt
+// feature, not part of this slice.
+export async function checkInReservation(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
+  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed reservation can be checked in.")
+
+  const now = new Date()
+  const userId = req.auth.userId ?? null
+
+  reservation.status = "checked_in"
+  for (const room of reservation.rooms) {
+    room.checkIn.actualDatetime = now
+    room.checkIn.checkedInBy = userId
+  }
+  reservation.history.push({ action: "checked_in", by: userId })
+  await reservation.save()
+
+  await Room.updateMany({ _id: { $in: reservation.rooms.map((r) => r.roomId) } }, { housekeepingStatus: "occupied" })
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
+export async function checkOutReservation(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
+  if (reservation.status !== "checked_in") return badRequest(res, "Only a checked-in reservation can be checked out.")
+
+  const now = new Date()
+  const userId = req.auth.userId ?? null
+
+  reservation.status = "checked_out"
+  for (const room of reservation.rooms) {
+    room.checkOut.actualDatetime = now
+    room.checkOut.checkedOutBy = userId
+  }
+  reservation.history.push({ action: "checked_out", by: userId })
+  await reservation.save()
+
+  // Dirty, never Available directly — housekeeping must clean the room first.
+  await Room.updateMany({ _id: { $in: reservation.rooms.map((r) => r.roomId) } }, { housekeepingStatus: "dirty" })
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}

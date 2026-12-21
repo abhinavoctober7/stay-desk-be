@@ -1,0 +1,74 @@
+import mongoose from "mongoose"
+
+// SCHEMA.md §10 `reservations` — core reservation document. Room allocations
+// embedded (not a separate `reservation_rooms` collection): they're always
+// created, read, and updated together with the reservation and never queried
+// independently at scale. Same reasoning for check-in/check-out, embedded 1:1
+// per room allocation rather than separate `check_ins`/`check_outs` collections.
+const ReservationRoomSchema = new mongoose.Schema(
+  {
+    roomId: { type: mongoose.Schema.Types.ObjectId, ref: "Room", required: true },
+    roomTypeId: { type: mongoose.Schema.Types.ObjectId, ref: "RoomType", required: true },
+    nightlyRate: { type: Number, required: true, min: 0 },
+    guestIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Guest" }], // additional guests sharing this room
+    checkIn: {
+      actualDatetime: { type: Date, default: null },
+      checkedInBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    },
+    checkOut: {
+      actualDatetime: { type: Date, default: null },
+      checkedOutBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    },
+  },
+  { _id: false }
+)
+
+const ReservationSchema = new mongoose.Schema(
+  {
+    tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true, index: true },
+    propertyId: { type: mongoose.Schema.Types.ObjectId, ref: "Property", required: true, index: true },
+    reservationCode: { type: String, required: true, trim: true, unique: true },
+    guestId: { type: mongoose.Schema.Types.ObjectId, ref: "Guest", required: true },
+    status: {
+      type: String,
+      enum: ["confirmed", "checked_in", "checked_out", "cancelled"],
+      default: "confirmed",
+      index: true,
+    },
+    checkInDate: { type: Date, required: true },
+    checkOutDate: { type: Date, required: true },
+    rooms: { type: [ReservationRoomSchema], validate: (v) => v.length > 0 },
+
+    pricing: {
+      subtotal: { type: Number, required: true, min: 0 },
+      taxAmount: { type: Number, required: true, min: 0 },
+      totalAmount: { type: Number, required: true, min: 0 },
+      currency: { type: String, default: "INR" },
+    },
+    advancePaid: { type: Number, default: 0, min: 0 },
+    balanceDue: { type: Number, required: true },
+
+    cancellationReason: { type: String, trim: true, default: null },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+
+    // Reservation modification history (PRD.md §4.4 "Maintain reservation
+    // modification history") — a lightweight append-only log, not a full
+    // diff/audit system (see SCHEMA.md §13 `audit_logs` for that scope).
+    history: [
+      {
+        action: { type: String, required: true }, // "created" | "cancelled" | ...
+        at: { type: Date, default: () => new Date() },
+        by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        note: { type: String, default: null },
+        _id: false,
+      },
+    ],
+  },
+  { timestamps: true }
+)
+
+ReservationSchema.index({ tenantId: 1, propertyId: 1 })
+ReservationSchema.index({ propertyId: 1, checkInDate: 1, checkOutDate: 1 })
+ReservationSchema.index({ "rooms.roomId": 1, checkInDate: 1, checkOutDate: 1 })
+
+export default mongoose.models.Reservation || mongoose.model("Reservation", ReservationSchema)
