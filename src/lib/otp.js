@@ -1,5 +1,4 @@
 import bcrypt from "bcryptjs"
-import { randomInt } from "crypto"
 import OtpRequest from "../models/OtpRequest.js"
 import { env } from "../config/env.js"
 
@@ -7,21 +6,17 @@ const OTP_LENGTH = 6
 const OTP_TTL_MS = 5 * 60 * 1000 // 5 minutes
 const MAX_ATTEMPTS = 5
 
-function generateCode(phoneNumber, purpose) {
-  // Dev convenience: registration always gets a fixed code (any phone number),
-  // and a fixed test number always gets a fixed code too — so the flow can be
-  // exercised without a real WhatsApp/SMS provider wired up.
-  if (!env.isProduction && purpose === "registration") return env.devTestOtp || "123456"
-  if (!env.isProduction && env.devTestPhone && phoneNumber === env.devTestPhone) {
-    return env.devTestOtp
-  }
-  return String(randomInt(100000, 1000000))
+function generateCode() {
+  // TEMP: no real WhatsApp/SMS provider wired up yet, so every OTP — every
+  // phone number, every purpose, prod and dev — is this fixed code. Switch
+  // back to randomInt(100000, 1000000) once a provider is integrated.
+  return "123456"
 }
 
 // Sends (dev: logs) a fresh OTP for `phoneNumber`/`purpose`, replacing any
 // previous unconsumed code for that pair — only the latest code is ever valid.
 export async function sendOtp({ phoneNumber, channel, purpose }) {
-  const code = generateCode(phoneNumber, purpose)
+  const code = generateCode()
   const codeHash = await bcrypt.hash(code, 10)
 
   await OtpRequest.deleteMany({ phoneNumber, purpose })
