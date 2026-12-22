@@ -55,31 +55,15 @@ session JWT, so one tenant can never list/create another's properties.
 | GET | `/api/properties` | List the current tenant's active properties |
 | POST | `/api/properties` | `{ name }` — create a property under the current tenant |
 | GET | `/api/properties/:id` | Fetch one property (404 if it isn't this tenant's) |
-| PATCH | `/api/properties/:id` | `{ name, contactEmail, contactPhone, address, checkInTime, checkOutTime, taxConfig, cancellationPolicy, primaryColor, invoiceConfig, paymentMethods, notificationPreferences }` — Property Settings §1/§2/§4/§5/§7/§8/§9/§10 (PRD.md §4.8). Times are `"HH:MM"` 24-hour strings; `taxConfig` is `[{ name, rate, type: "percentage"\|"flat" }]`; `cancellationPolicy` is free text (max 2000 chars); `primaryColor` is a `"#RRGGBB"` hex string; `invoiceConfig` is `{ numberPrefix, startingNumber, footerText }`; `paymentMethods` is `{ cash, card, upi, bankTransfer, cheque }` booleans; `notificationPreferences` is `{ newReservation, cancellation, checkInReminder, checkOutReminder, paymentReceived }` booleans |
-| POST | `/api/properties/:id/logo` | `multipart/form-data`, field `logo` — PNG/JPEG/WebP/SVG, max 2MB. Replaces any existing logo file |
-| DELETE | `/api/properties/:id/logo` | Removes the logo |
+| PATCH | `/api/properties/:id` | `{ name, address, checkInTime, checkOutTime, taxConfig, invoiceConfig }` — Property Settings §1/§2/§4/§8 (PRD.md §4.8). Times are `"HH:MM"` 24-hour strings; `taxConfig` is `[{ name, rate, type: "percentage"\|"flat" }]`; `invoiceConfig` is `{ numberPrefix, startingNumber, footerText }` |
 
 `invoiceConfig` (SCHEMA.md §4 note) is defaults an eventual invoice-generation
 step would read — the Invoices module itself (SCHEMA.md §12) isn't built, so
 nothing increments `startingNumber` yet.
 
-`paymentMethods` is deliberately just "which methods does this property
-accept" — no gateway credentials. Real payment gateway integration (API
-keys) is a separate, security-sensitive scope matching SCHEMA.md §15
-`integrations`, not built here.
-
-`notificationPreferences` is deliberately just per-event on/off — no channel
-choice, and no actual notification-sending infra exists yet (SCHEMA.md §14
-`notifications` isn't built). These flags are just what a future sender
-would read.
-
-This completes all of PRD.md §4.8's Property Settings items.
-
-Logo files are stored on **local disk** (`backend/uploads/logos/`, gitignored)
-and served back via `express.static` at `/uploads/...` — see
-`src/middleware/upload.js`. This is a dev-only shortcut; swap for S3 (PRD.md
-§9) before production. Nothing else depends on the storage mechanism, only
-on the `/uploads/...` URL shape `Property.branding.logoUrl` stores.
+This completes all of PRD.md §4.8's Property Settings items except §7
+"Branding" (logo + primary color), §9 "Payment methods" and §10
+"Notification preferences", which aren't built.
 
 ## Room Types & Rooms
 

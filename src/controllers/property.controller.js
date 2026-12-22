@@ -1,7 +1,4 @@
-import fs from "fs"
-import path from "path"
 import Property from "../models/Property.js"
-import { uploadLogo, UPLOADS_DIR } from "../middleware/upload.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -66,14 +63,8 @@ export async function getProperty(req, res) {
   res.json({ property })
 }
 
-const CANCELLATION_POLICY_MAX_LENGTH = 2000
 const INVOICE_FOOTER_MAX_LENGTH = 2000
 const INVOICE_PREFIX_MAX_LENGTH = 20
-const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
-
-function isValidHexColor(value) {
-  return !value || HEX_COLOR_PATTERN.test(value)
-}
 
 // Validates the invoice_config sub-object (not in SCHEMA.md §4 proper — see
 // the comment on Property.invoiceConfig). Returns { error } or { value }.
@@ -99,49 +90,18 @@ function sanitizeInvoiceConfig(invoiceConfig) {
   return { value: { numberPrefix, startingNumber, footerText } }
 }
 
-const PAYMENT_METHOD_KEYS = ["cash", "card", "upi", "bankTransfer", "cheque"]
-const NOTIFICATION_KEYS = ["newReservation", "cancellation", "checkInReminder", "checkOutReminder", "paymentReceived"]
-
-// Coerces a flat sub-object to booleans, ignoring unknown keys — used for
-// payment_methods ("which methods accepted", not gateway credentials) and
-// notification_preferences ("which events", not channel/sending config).
-function sanitizeBooleanMap(keys, obj) {
-  const value = {}
-  for (const key of keys) value[key] = Boolean(obj?.[key])
-  return value
-}
-
-// Property info & contact details (PRD.md §4.8, items 1, 2, 4, 5, 7, 8, 9 &
-// 10 — info/contact, check-in/check-out timings, tax configuration,
-// cancellation policy, branding color, invoice configuration, payment
-// methods, notification preferences). Logo upload is a separate endpoint
-// below (it's multipart, not JSON). Room management is separate too (its
-// own collections).
+// Property info & contact details (PRD.md §4.8, items 1, 2, 4, 5 & 8 —
+// info/contact, check-in/check-out timings, tax configuration, cancellation
+// policy, invoice configuration). Room management is separate (its own
+// collections).
 export async function updateProperty(req, res) {
   const property = await Property.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!property) return res.status(404).json({ error: "Property not found." })
 
-  const {
-    name,
-    contactEmail,
-    contactPhone,
-    address,
-    checkInTime,
-    checkOutTime,
-    taxConfig,
-    cancellationPolicy,
-    primaryColor,
-    invoiceConfig,
-    paymentMethods,
-    notificationPreferences,
-  } = req.body ?? {}
+  const { name, address, checkInTime, checkOutTime, taxConfig, invoiceConfig } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid property name.")
   if (!isValidTime(checkInTime)) return badRequest(res, "Enter a valid check-in time.")
   if (!isValidTime(checkOutTime)) return badRequest(res, "Enter a valid check-out time.")
-  if (cancellationPolicy && String(cancellationPolicy).length > CANCELLATION_POLICY_MAX_LENGTH) {
-    return badRequest(res, `Cancellation policy must be ${CANCELLATION_POLICY_MAX_LENGTH} characters or fewer.`)
-  }
-  if (!isValidHexColor(primaryColor)) return badRequest(res, "Enter a valid color (e.g. #D97757).")
 
   const taxResult = sanitizeTaxConfig(taxConfig)
   if (taxResult.error) return badRequest(res, taxResult.error)
@@ -150,71 +110,17 @@ export async function updateProperty(req, res) {
   if (invoiceResult.error) return badRequest(res, invoiceResult.error)
 
   property.name = String(name).trim()
-  property.contactEmail = contactEmail ? String(contactEmail).trim().toLowerCase() : null
-  property.contactPhone = contactPhone ? String(contactPhone).trim() : null
   property.address = {
     line1: address?.line1?.trim() || null,
-    line2: address?.line2?.trim() || null,
     city: address?.city?.trim() || null,
     state: address?.state?.trim() || null,
-    country: address?.country?.trim() || null,
     postalCode: address?.postalCode?.trim() || null,
   }
   property.checkInTime = checkInTime || null
   property.checkOutTime = checkOutTime || null
   property.taxConfig = taxResult.value
-  property.cancellationPolicy = cancellationPolicy ? String(cancellationPolicy).trim() : null
-  property.branding = {
-    logoUrl: property.branding?.logoUrl ?? null,
-    primaryColor: primaryColor || null,
-  }
   property.invoiceConfig = invoiceResult.value
-  property.paymentMethods = sanitizeBooleanMap(PAYMENT_METHOD_KEYS, paymentMethods)
-  property.notificationPreferences = sanitizeBooleanMap(NOTIFICATION_KEYS, notificationPreferences)
 
-  await property.save()
-  res.json({ property })
-}
-
-function runMulter(req, res) {
-  return new Promise((resolve, reject) => {
-    uploadLogo(req, res, (err) => (err ? reject(err) : resolve()))
-  })
-}
-
-// Deletes the file behind a `/uploads/...` URL, best-effort (ignores errors —
-// e.g. the file was already removed, or this is a dev DB with stale paths).
-function deleteUploadedFile(logoUrl) {
-  if (!logoUrl) return
-  fs.unlink(path.join(UPLOADS_DIR, logoUrl.replace(/^\/uploads\//, "")), () => {})
-}
-
-export async function uploadPropertyLogo(req, res) {
-  const property = await Property.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
-  if (!property) return res.status(404).json({ error: "Property not found." })
-
-  try {
-    await runMulter(req, res)
-  } catch (err) {
-    return badRequest(res, err.message || "Upload failed.")
-  }
-  if (!req.file) return badRequest(res, "No file uploaded.")
-
-  deleteUploadedFile(property.branding?.logoUrl)
-  property.branding = {
-    logoUrl: `/uploads/logos/${req.file.filename}`,
-    primaryColor: property.branding?.primaryColor ?? null,
-  }
-  await property.save()
-  res.json({ property })
-}
-
-export async function removePropertyLogo(req, res) {
-  const property = await Property.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
-  if (!property) return res.status(404).json({ error: "Property not found." })
-
-  deleteUploadedFile(property.branding?.logoUrl)
-  property.branding = { logoUrl: null, primaryColor: property.branding?.primaryColor ?? null }
   await property.save()
   res.json({ property })
 }
