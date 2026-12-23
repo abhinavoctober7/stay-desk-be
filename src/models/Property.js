@@ -36,6 +36,7 @@ const PropertySchema = new mongoose.Schema(
       numberPrefix: { type: String, trim: true, default: null }, // "INV-"
       startingNumber: { type: Number, default: null, min: 1 },
       footerText: { type: String, trim: true, default: null },
+      gstNumber: { type: String, trim: true, uppercase: true, default: null }, // 15-char GSTIN
     },
 
     status: { type: String, enum: ["active", "inactive"], default: "active" },

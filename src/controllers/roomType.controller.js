@@ -56,6 +56,31 @@ export async function createRoomType(req, res) {
   res.json({ roomType })
 }
 
+export async function updateRoomType(req, res) {
+  const roomType = await RoomType.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!roomType) return res.status(404).json({ error: "Room type not found." })
+
+  const { name, basePrice, maxOccupancy, amenities, description } = req.body ?? {}
+  if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid room type name.")
+
+  const price = basePrice === "" || basePrice == null ? null : Number(basePrice)
+  if (price != null && (!Number.isFinite(price) || price < 0)) return badRequest(res, "Enter a valid base price.")
+
+  const occupancy = maxOccupancy === "" || maxOccupancy == null ? null : Number(maxOccupancy)
+  if (occupancy != null && (!Number.isFinite(occupancy) || occupancy < 1)) {
+    return badRequest(res, "Enter a valid max occupancy.")
+  }
+
+  roomType.name = String(name).trim()
+  roomType.basePrice = price
+  roomType.maxOccupancy = occupancy
+  roomType.amenities = sanitizeAmenities(amenities)
+  roomType.description = description ? String(description).trim() : null
+  await roomType.save()
+
+  res.json({ roomType })
+}
+
 export async function deleteRoomType(req, res) {
   const roomType = await RoomType.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!roomType) return res.status(404).json({ error: "Room type not found." })

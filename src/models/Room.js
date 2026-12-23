@@ -8,8 +8,6 @@ const RoomSchema = new mongoose.Schema(
     roomTypeId: { type: mongoose.Schema.Types.ObjectId, ref: "RoomType", required: true },
     roomNumber: { type: String, required: true, trim: true }, // unique within property
     floor: { type: String, trim: true, default: null },
-    capacity: { type: Number, default: null, min: 1 },
-    amenities: [{ type: String, trim: true }], // override/addition to the room type's amenities
     housekeepingStatus: {
       type: String,
       enum: ["available", "occupied", "dirty", "clean", "maintenance"],

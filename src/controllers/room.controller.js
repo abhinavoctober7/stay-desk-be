@@ -11,11 +11,6 @@ async function requireOwnedProperty(req, propertyId) {
   return Property.findOne({ _id: propertyId, tenantId: req.auth.tenantId }).select("_id").lean()
 }
 
-function sanitizeAmenities(amenities) {
-  if (!Array.isArray(amenities)) return []
-  return amenities.map((a) => String(a).trim()).filter(Boolean)
-}
-
 export async function listRooms(req, res) {
   const { propertyId } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
@@ -32,15 +27,12 @@ export async function listRooms(req, res) {
 }
 
 export async function createRoom(req, res) {
-  const { propertyId, roomTypeId, roomNumber, floor, capacity, amenities } = req.body ?? {}
+  const { propertyId, roomTypeId, roomNumber, floor } = req.body ?? {}
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
   if (!roomNumber || String(roomNumber).trim().length < 1) return badRequest(res, "Enter a valid room number.")
 
   const roomType = await RoomType.findOne({ _id: roomTypeId, tenantId: req.auth.tenantId, propertyId })
   if (!roomType) return badRequest(res, "Select a valid room type.")
-
-  const cap = capacity === "" || capacity == null ? null : Number(capacity)
-  if (cap != null && (!Number.isFinite(cap) || cap < 1)) return badRequest(res, "Enter a valid capacity.")
 
   const existing = await Room.findOne({
     tenantId: req.auth.tenantId,
@@ -56,9 +48,84 @@ export async function createRoom(req, res) {
     roomTypeId,
     roomNumber: String(roomNumber).trim(),
     floor: floor ? String(floor).trim() : null,
-    capacity: cap,
-    amenities: sanitizeAmenities(amenities),
   })
+
+  res.json({ room: { ...room.toObject(), roomTypeId: { _id: roomType._id, name: roomType.name } } })
+}
+
+// Bulk-create rooms "10 to 100" in one go — same room type/floor for every
+// number in the range. Processed sequentially and stops at the first room
+// number that already exists, rather than pre-checking the whole range —
+// whatever was created before the conflict stays created.
+export async function bulkCreateRooms(req, res) {
+  const { propertyId, roomTypeId, floor, from, to } = req.body ?? {}
+  if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
+
+  const roomType = await RoomType.findOne({ _id: roomTypeId, tenantId: req.auth.tenantId, propertyId })
+  if (!roomType) return badRequest(res, "Select a valid room type.")
+
+  const start = Number(from)
+  const end = Number(to)
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
+    return badRequest(res, "Enter a valid room number range.")
+  }
+  if (end - start + 1 > 500) return badRequest(res, "Range is too large — add at most 500 rooms at a time.")
+
+  const trimmedFloor = floor ? String(floor).trim() : null
+  let createdCount = 0
+
+  for (let n = start; n <= end; n++) {
+    const roomNumber = String(n)
+    const existing = await Room.findOne({
+      tenantId: req.auth.tenantId,
+      propertyId,
+      roomNumber,
+      status: "active",
+    }).select("_id")
+    if (existing) {
+      return badRequest(
+        res,
+        `Room ${roomNumber} already exists.${createdCount ? ` ${createdCount} room(s) were created before stopping.` : ""}`
+      )
+    }
+
+    await Room.create({
+      tenantId: req.auth.tenantId,
+      propertyId,
+      roomTypeId,
+      roomNumber,
+      floor: trimmedFloor,
+    })
+    createdCount += 1
+  }
+
+  res.json({ count: createdCount })
+}
+
+export async function updateRoom(req, res) {
+  const room = await Room.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!room) return res.status(404).json({ error: "Room not found." })
+
+  const { roomTypeId, roomNumber, floor } = req.body ?? {}
+  if (!roomNumber || String(roomNumber).trim().length < 1) return badRequest(res, "Enter a valid room number.")
+
+  const roomType = await RoomType.findOne({ _id: roomTypeId, tenantId: req.auth.tenantId, propertyId: room.propertyId })
+  if (!roomType) return badRequest(res, "Select a valid room type.")
+
+  const trimmedNumber = String(roomNumber).trim()
+  const existing = await Room.findOne({
+    _id: { $ne: room._id },
+    tenantId: req.auth.tenantId,
+    propertyId: room.propertyId,
+    roomNumber: trimmedNumber,
+    status: "active",
+  }).select("_id")
+  if (existing) return badRequest(res, "This room number already exists for this property.")
+
+  room.roomTypeId = roomTypeId
+  room.roomNumber = trimmedNumber
+  room.floor = floor ? String(floor).trim() : null
+  await room.save()
 
   res.json({ room: { ...room.toObject(), roomTypeId: { _id: roomType._id, name: roomType.name } } })
 }
@@ -66,6 +133,12 @@ export async function createRoom(req, res) {
 export async function deleteRoom(req, res) {
   const room = await Room.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!room) return res.status(404).json({ error: "Room not found." })
+
+  // PRD.md §4.2 Room Status Management — a room currently occupied by a
+  // guest can't be removed out from under them.
+  if (room.housekeepingStatus === "occupied") {
+    return badRequest(res, "This room is occupied. Check the guest out before removing it.")
+  }
 
   room.status = "inactive"
   await room.save()

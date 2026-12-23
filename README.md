@@ -55,7 +55,7 @@ session JWT, so one tenant can never list/create another's properties.
 | GET | `/api/properties` | List the current tenant's active properties |
 | POST | `/api/properties` | `{ name }` — create a property under the current tenant |
 | GET | `/api/properties/:id` | Fetch one property (404 if it isn't this tenant's) |
-| PATCH | `/api/properties/:id` | `{ name, address, checkInTime, checkOutTime, taxConfig, invoiceConfig }` — Property Settings §1/§2/§4/§8 (PRD.md §4.8). Times are `"HH:MM"` 24-hour strings; `taxConfig` is `[{ name, rate, type: "percentage"\|"flat" }]`; `invoiceConfig` is `{ numberPrefix, startingNumber, footerText }` |
+| PATCH | `/api/properties/:id` | `{ name, address, checkInTime, checkOutTime, taxConfig, invoiceConfig }` — Property Settings §1/§2/§4/§8 (PRD.md §4.8). Times are `"HH:MM"` 24-hour strings; `taxConfig` is `[{ name, rate, type: "percentage"\|"flat" }]`; `invoiceConfig` is `{ numberPrefix, startingNumber, footerText, gstNumber }` — `numberPrefix` is letters/numbers/hyphens only; `gstNumber` must be a valid 15-character GSTIN if present |
 
 `invoiceConfig` (SCHEMA.md §4 note) is defaults an eventual invoice-generation
 step would read — the Invoices module itself (SCHEMA.md §12) isn't built, so
@@ -81,10 +81,13 @@ room is rejected (400) rather than orphaning those rooms.
 |---|---|---|
 | GET | `/api/room-types?propertyId=:id` | List a property's active room types |
 | POST | `/api/room-types` | `{ propertyId, name, basePrice, maxOccupancy, amenities, description }` |
+| PATCH | `/api/room-types/:id` | `{ name, basePrice, maxOccupancy, amenities, description }` |
 | DELETE | `/api/room-types/:id` | Soft-delete; 400 if any active room still references it |
 | GET | `/api/rooms?propertyId=:id` | List a property's active rooms (room type populated with `name`) |
-| POST | `/api/rooms` | `{ propertyId, roomTypeId, roomNumber, floor, capacity, amenities }` — `roomNumber` must be unique within the property |
-| DELETE | `/api/rooms/:id` | Soft-delete |
+| POST | `/api/rooms` | `{ propertyId, roomTypeId, roomNumber, floor }` — `roomNumber` must be unique within the property; capacity/amenities live on the room type, not the room |
+| POST | `/api/rooms/bulk` | `{ propertyId, roomTypeId, floor, from, to }` — creates one room per number in `[from, to]` (max 500); stops and 400s at the first number that already exists, keeping whatever was created before it |
+| PATCH | `/api/rooms/:id` | `{ roomTypeId, roomNumber, floor }` |
+| DELETE | `/api/rooms/:id` | Soft-delete; 400 if `housekeeping_status` is `occupied` |
 | PATCH | `/api/rooms/:id/status` | `{ housekeepingStatus: "available"\|"occupied"\|"dirty"\|"clean"\|"maintenance" }` — Room Status Management (PRD.md §4.2) |
 
 Editing an existing room/room type's other fields isn't built yet — delete

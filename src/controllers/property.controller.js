@@ -65,6 +65,8 @@ export async function getProperty(req, res) {
 
 const INVOICE_FOOTER_MAX_LENGTH = 2000
 const INVOICE_PREFIX_MAX_LENGTH = 20
+const INVOICE_PREFIX_PATTERN = /^[A-Za-z0-9-]+$/ // e.g. "INV-" — letters, numbers, hyphens only
+const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/
 
 // Validates the invoice_config sub-object (not in SCHEMA.md §4 proper — see
 // the comment on Property.invoiceConfig). Returns { error } or { value }.
@@ -72,6 +74,9 @@ function sanitizeInvoiceConfig(invoiceConfig) {
   const numberPrefix = invoiceConfig?.numberPrefix ? String(invoiceConfig.numberPrefix).trim() : null
   if (numberPrefix && numberPrefix.length > INVOICE_PREFIX_MAX_LENGTH) {
     return { error: `Invoice prefix must be ${INVOICE_PREFIX_MAX_LENGTH} characters or fewer.` }
+  }
+  if (numberPrefix && !INVOICE_PREFIX_PATTERN.test(numberPrefix)) {
+    return { error: "Invoice prefix may only contain letters, numbers and hyphens." }
   }
 
   let startingNumber = null
@@ -87,7 +92,12 @@ function sanitizeInvoiceConfig(invoiceConfig) {
     return { error: `Invoice footer must be ${INVOICE_FOOTER_MAX_LENGTH} characters or fewer.` }
   }
 
-  return { value: { numberPrefix, startingNumber, footerText } }
+  const gstNumber = invoiceConfig?.gstNumber ? String(invoiceConfig.gstNumber).trim().toUpperCase() : null
+  if (gstNumber && !GSTIN_PATTERN.test(gstNumber)) {
+    return { error: "Enter a valid GST number (15-character GSTIN)." }
+  }
+
+  return { value: { numberPrefix, startingNumber, footerText, gstNumber } }
 }
 
 // Property info & contact details (PRD.md §4.8, items 1, 2, 4, 5 & 8 —
