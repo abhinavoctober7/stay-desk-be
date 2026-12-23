@@ -69,7 +69,7 @@ export async function bulkCreateRooms(req, res) {
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
     return badRequest(res, "Enter a valid room number range.")
   }
-  if (end - start + 1 > 500) return badRequest(res, "Range is too large — add at most 500 rooms at a time.")
+  if (end - start + 1 > 50) return badRequest(res, "Range is too large — add at most 50 rooms at a time.")
 
   const trimmedFloor = floor ? String(floor).trim() : null
   let createdCount = 0

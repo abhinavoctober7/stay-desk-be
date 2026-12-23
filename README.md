@@ -85,7 +85,7 @@ room is rejected (400) rather than orphaning those rooms.
 | DELETE | `/api/room-types/:id` | Soft-delete; 400 if any active room still references it |
 | GET | `/api/rooms?propertyId=:id` | List a property's active rooms (room type populated with `name`) |
 | POST | `/api/rooms` | `{ propertyId, roomTypeId, roomNumber, floor }` — `roomNumber` must be unique within the property; capacity/amenities live on the room type, not the room |
-| POST | `/api/rooms/bulk` | `{ propertyId, roomTypeId, floor, from, to }` — creates one room per number in `[from, to]` (max 500); stops and 400s at the first number that already exists, keeping whatever was created before it |
+| POST | `/api/rooms/bulk` | `{ propertyId, roomTypeId, floor, from, to }` — creates one room per number in `[from, to]` (max 50); stops and 400s at the first number that already exists, keeping whatever was created before it |
 | PATCH | `/api/rooms/:id` | `{ roomTypeId, roomNumber, floor }` |
 | DELETE | `/api/rooms/:id` | Soft-delete; 400 if `housekeeping_status` is `occupied` |
 | PATCH | `/api/rooms/:id/status` | `{ housekeepingStatus: "available"\|"occupied"\|"dirty"\|"clean"\|"maintenance" }` — Room Status Management (PRD.md §4.2) |
