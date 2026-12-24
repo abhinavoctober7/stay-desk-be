@@ -48,6 +48,39 @@ const ReservationSchema = new mongoose.Schema(
     advancePaid: { type: Number, default: 0, min: 0 },
     balanceDue: { type: Number, required: true },
 
+    // Payment ledger — additional payments collected after creation (the
+    // "Cash In" action), on top of `advancePaid`. Amount Paid = advancePaid +
+    // sum(payments.amount); kept as a separate array rather than merged into
+    // `advancePaid` so each payment keeps its own date/method/note.
+    payments: [
+      {
+        amount: { type: Number, required: true, min: 0 },
+        method: { type: String, enum: ["cash", "upi", "card", "bank_transfer", "other"], default: "cash" },
+        note: { type: String, trim: true, default: null },
+        recordedAt: { type: Date, default: () => new Date() },
+        recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        _id: false,
+      },
+    ],
+    // Post-booking adjustments to the total (e.g. room service, late
+    // checkout, a promo discount) — applied on top of `pricing.subtotal`.
+    charges: [
+      {
+        label: { type: String, required: true, trim: true },
+        amount: { type: Number, required: true, min: 0 },
+        addedAt: { type: Date, default: () => new Date() },
+        _id: false,
+      },
+    ],
+    discounts: [
+      {
+        label: { type: String, required: true, trim: true },
+        amount: { type: Number, required: true, min: 0 },
+        addedAt: { type: Date, default: () => new Date() },
+        _id: false,
+      },
+    ],
+
     cancellationReason: { type: String, trim: true, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 

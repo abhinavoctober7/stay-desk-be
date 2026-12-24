@@ -10,29 +10,6 @@ function isValidTime(value) {
   return !value || TIME_PATTERN.test(value)
 }
 
-const TAX_TYPES = ["percentage", "flat"]
-
-// Validates and normalizes the tax_config[] array (SCHEMA.md §4). Returns
-// { error } on the first bad entry, or { value } with rate coerced to Number.
-function sanitizeTaxConfig(taxConfig) {
-  if (taxConfig == null) return { value: [] }
-  if (!Array.isArray(taxConfig)) return { error: "Invalid tax configuration." }
-
-  const value = []
-  for (const entry of taxConfig) {
-    const name = String(entry?.name ?? "").trim()
-    const rate = Number(entry?.rate)
-    const type = entry?.type
-
-    if (!name) return { error: "Enter a name for every tax." }
-    if (!Number.isFinite(rate) || rate < 0) return { error: "Enter a valid tax rate." }
-    if (!TAX_TYPES.includes(type)) return { error: "Select a valid tax type." }
-
-    value.push({ name, rate, type })
-  }
-  return { value }
-}
-
 // Tenant-scoped: every query/create is pinned to req.auth.tenantId (from the
 // session JWT) so one tenant can never see or create another's properties.
 
@@ -100,21 +77,17 @@ function sanitizeInvoiceConfig(invoiceConfig) {
   return { value: { numberPrefix, startingNumber, footerText, gstNumber } }
 }
 
-// Property info & contact details (PRD.md §4.8, items 1, 2, 4, 5 & 8 —
-// info/contact, check-in/check-out timings, tax configuration, cancellation
-// policy, invoice configuration). Room management is separate (its own
-// collections).
+// Property info & contact details (PRD.md §4.8, items 1, 2, 5 & 8 —
+// info/contact, check-in/check-out timings, cancellation policy, invoice
+// configuration). Room management is separate (its own collections).
 export async function updateProperty(req, res) {
   const property = await Property.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!property) return res.status(404).json({ error: "Property not found." })
 
-  const { name, address, checkInTime, checkOutTime, taxConfig, invoiceConfig } = req.body ?? {}
+  const { name, address, checkInTime, checkOutTime, invoiceConfig } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid property name.")
   if (!isValidTime(checkInTime)) return badRequest(res, "Enter a valid check-in time.")
   if (!isValidTime(checkOutTime)) return badRequest(res, "Enter a valid check-out time.")
-
-  const taxResult = sanitizeTaxConfig(taxConfig)
-  if (taxResult.error) return badRequest(res, taxResult.error)
 
   const invoiceResult = sanitizeInvoiceConfig(invoiceConfig)
   if (invoiceResult.error) return badRequest(res, invoiceResult.error)
@@ -128,7 +101,6 @@ export async function updateProperty(req, res) {
   }
   property.checkInTime = checkInTime || null
   property.checkOutTime = checkOutTime || null
-  property.taxConfig = taxResult.value
   property.invoiceConfig = invoiceResult.value
 
   await property.save()

@@ -1,15 +1,5 @@
 import mongoose from "mongoose"
 
-// SCHEMA.md §4 `properties.tax_config[]` — embedded, small, property-specific.
-const TaxConfigSchema = new mongoose.Schema(
-  {
-    name: { type: String, required: true, trim: true }, // "GST", "Service Charge"
-    rate: { type: Number, required: true, min: 0 },
-    type: { type: String, enum: ["percentage", "flat"], required: true },
-  },
-  { _id: false }
-)
-
 // SCHEMA.md §4 `properties` — hotel properties under a tenant.
 const PropertySchema = new mongoose.Schema(
   {
@@ -26,7 +16,6 @@ const PropertySchema = new mongoose.Schema(
     checkInTime: { type: String, default: null }, // "14:00"
     checkOutTime: { type: String, default: null }, // "11:00"
     currency: { type: String, default: null },
-    taxConfig: [TaxConfigSchema],
 
     // Not in SCHEMA.md §4 — added for Property Settings §8 "Invoice
     // configuration" (PRD.md §4.8). Pre-dates the Invoices module (SCHEMA.md

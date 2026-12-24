@@ -1,4 +1,4 @@
-# STAY DESK — Backend
+# STAY PILOT — Backend
 
 Node.js + Express + MongoDB (Mongoose) API, per PRD.md §9.
 
@@ -55,7 +55,7 @@ session JWT, so one tenant can never list/create another's properties.
 | GET | `/api/properties` | List the current tenant's active properties |
 | POST | `/api/properties` | `{ name }` — create a property under the current tenant |
 | GET | `/api/properties/:id` | Fetch one property (404 if it isn't this tenant's) |
-| PATCH | `/api/properties/:id` | `{ name, address, checkInTime, checkOutTime, taxConfig, invoiceConfig }` — Property Settings §1/§2/§4/§8 (PRD.md §4.8). Times are `"HH:MM"` 24-hour strings; `taxConfig` is `[{ name, rate, type: "percentage"\|"flat" }]`; `invoiceConfig` is `{ numberPrefix, startingNumber, footerText, gstNumber }` — `numberPrefix` is letters/numbers/hyphens only; `gstNumber` must be a valid 15-character GSTIN if present |
+| PATCH | `/api/properties/:id` | `{ name, address, checkInTime, checkOutTime, invoiceConfig }` — Property Settings §1/§2/§8 (PRD.md §4.8). Times are `"HH:MM"` 24-hour strings; `invoiceConfig` is `{ numberPrefix, startingNumber, footerText, gstNumber }` — `numberPrefix` is letters/numbers/hyphens only; `gstNumber` must be a valid 15-character GSTIN if present |
 
 `invoiceConfig` (SCHEMA.md §4 note) is defaults an eventual invoice-generation
 step would read — the Invoices module itself (SCHEMA.md §12) isn't built, so
@@ -111,9 +111,22 @@ owned by the tenant, validates every room belongs to that property, rejects
 overlapping bookings per room (`findConflictingReservation` — any
 non-cancelled reservation whose date range intersects), creates-or-reuses a
 `Guest`, computes `pricing` (`subtotal` = sum of `nightlyRate * nights` per
-room, `taxAmount` from the property's own `taxConfig[]`, applied once to the
-reservation subtotal — not per room), and sets `balanceDue = max(0,
-totalAmount - advancePaid)`.
+room; `taxAmount` is always `0` — property-level tax configuration was
+removed, this field only stays nonzero on reservations created before that
+change), and sets `balanceDue = max(0, totalAmount - advancePaid)`.
+
+### Payment ledger (Booking Module)
+
+Post-booking financial adjustments — all additive-only, blocked once a
+booking is cancelled, and each recomputes `pricing.totalAmount`/`balanceDue`
+from `subtotal + taxAmount + sum(charges) - sum(discounts)` and
+`totalAmount - advancePaid - sum(payments)` respectively:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/reservations/:id/payments` | `{ amount, method, note }` — "Cash In"; `method` is `"cash"\|"upi"\|"card"\|"bank_transfer"\|"other"`, defaults to `"cash"` |
+| POST | `/api/reservations/:id/charges` | `{ label, amount }` — e.g. room service, late checkout |
+| POST | `/api/reservations/:id/discounts` | `{ label, amount }` |
 
 `reservationCode` is generated server-side (`RES-<base36 timestamp><4 hex
 chars>`), retried up to 5 times against a uniqueness check — collisions are

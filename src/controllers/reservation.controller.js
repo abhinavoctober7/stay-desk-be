@@ -44,12 +44,28 @@ async function findConflictingReservation({ roomId, checkInDate, checkOutDate, e
   return Reservation.findOne(query).select("_id reservationCode").lean()
 }
 
-function computePricing({ rooms, nights, taxConfig }) {
+// Property-level tax configuration was removed — new bookings always carry
+// taxAmount: 0. The field stays on the schema/API response so reservations
+// created before the removal keep displaying their original (nonzero) tax.
+function computePricing({ rooms, nights }) {
   const subtotal = rooms.reduce((sum, room) => sum + room.nightlyRate * nights, 0)
-  const taxAmount = (taxConfig ?? []).reduce((sum, tax) => {
-    return sum + (tax.type === "percentage" ? (subtotal * tax.rate) / 100 : tax.rate)
-  }, 0)
-  return { subtotal, taxAmount, totalAmount: subtotal + taxAmount }
+  return { subtotal, taxAmount: 0, totalAmount: subtotal }
+}
+
+const PAYMENT_METHODS = ["cash", "upi", "card", "bank_transfer", "other"]
+
+// Recomputes pricing.totalAmount and balanceDue from scratch from the
+// reservation's current charges/discounts/payments — called after any ledger
+// mutation so the two never drift out of sync.
+function applyLedgerTotals(reservation) {
+  const chargesTotal = reservation.charges.reduce((sum, c) => sum + c.amount, 0)
+  const discountsTotal = reservation.discounts.reduce((sum, d) => sum + d.amount, 0)
+  const paymentsTotal = reservation.payments.reduce((sum, p) => sum + p.amount, 0)
+  reservation.pricing.totalAmount = Math.max(
+    0,
+    reservation.pricing.subtotal + reservation.pricing.taxAmount + chargesTotal - discountsTotal
+  )
+  reservation.balanceDue = Math.max(0, reservation.pricing.totalAmount - reservation.advancePaid - paymentsTotal)
 }
 
 // Shared by every handler that returns a full reservation (get/cancel/check-in/
@@ -99,7 +115,7 @@ export async function getReservation(req, res) {
   const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
     .populate(RESERVATION_DETAIL_POPULATE)
     .lean()
-  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
   res.json({ reservation })
 }
 
@@ -157,7 +173,7 @@ export async function createReservation(req, res) {
   }
 
   const nights = nightsBetween(checkInDate, checkOutDate)
-  const { subtotal, taxAmount, totalAmount } = computePricing({ rooms: reservationRooms, nights, taxConfig: property.taxConfig })
+  const { subtotal, taxAmount, totalAmount } = computePricing({ rooms: reservationRooms, nights })
 
   const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
   if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
@@ -185,11 +201,11 @@ export async function createReservation(req, res) {
 
 export async function cancelReservation(req, res) {
   const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
-  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
   // Once checked in, the guest is in the room — that's a checkout, not a
   // cancellation (and PRD.md §7 "A reservation cannot be checked out without
   // an appropriate check-in" implies the reverse direction is final too).
-  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed reservation can be cancelled.")
+  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed booking can be cancelled.")
 
   const { reason } = req.body ?? {}
   reservation.status = "cancelled"
@@ -212,8 +228,8 @@ export async function cancelReservation(req, res) {
 // feature, not part of this slice.
 export async function checkInReservation(req, res) {
   const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
-  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
-  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed reservation can be checked in.")
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed booking can be checked in.")
 
   const now = new Date()
   const userId = req.auth.userId ?? null
@@ -234,8 +250,8 @@ export async function checkInReservation(req, res) {
 
 export async function checkOutReservation(req, res) {
   const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
-  if (!reservation) return res.status(404).json({ error: "Reservation not found." })
-  if (reservation.status !== "checked_in") return badRequest(res, "Only a checked-in reservation can be checked out.")
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status !== "checked_in") return badRequest(res, "Only a checked-in booking can be checked out.")
 
   const now = new Date()
   const userId = req.auth.userId ?? null
@@ -250,6 +266,71 @@ export async function checkOutReservation(req, res) {
 
   // Dirty, never Available directly — housekeeping must clean the room first.
   await Room.updateMany({ _id: { $in: reservation.rooms.map((r) => r.roomId) } }, { housekeepingStatus: "dirty" })
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
+// Booking Module payment ledger — "Cash In" plus ad-hoc post-booking
+// charges/discounts. Additive-only (no edit/delete) and blocked once a
+// booking is cancelled, since there's nothing left to settle.
+export async function addPayment(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status === "cancelled") return badRequest(res, "Cannot record a payment on a cancelled booking.")
+
+  const { amount, method = "cash", note } = req.body ?? {}
+  const amountNum = Number(amount)
+  if (!Number.isFinite(amountNum) || amountNum <= 0) return badRequest(res, "Enter a valid payment amount.")
+  if (!PAYMENT_METHODS.includes(method)) return badRequest(res, "Select a valid payment method.")
+
+  reservation.payments.push({
+    amount: amountNum,
+    method,
+    note: note ? String(note).trim() : null,
+    recordedBy: req.auth.userId ?? null,
+  })
+  applyLedgerTotals(reservation)
+  reservation.history.push({ action: "payment_recorded", by: req.auth.userId ?? null, note: `₹${amountNum} via ${method}` })
+  await reservation.save()
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
+export async function addCharge(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status === "cancelled") return badRequest(res, "Cannot add a charge to a cancelled booking.")
+
+  const label = String(req.body?.label ?? "").trim()
+  const amountNum = Number(req.body?.amount)
+  if (!label) return badRequest(res, "Enter a label for the charge.")
+  if (!Number.isFinite(amountNum) || amountNum <= 0) return badRequest(res, "Enter a valid charge amount.")
+
+  reservation.charges.push({ label, amount: amountNum })
+  applyLedgerTotals(reservation)
+  reservation.history.push({ action: "charge_added", by: req.auth.userId ?? null, note: `${label}: ₹${amountNum}` })
+  await reservation.save()
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
+export async function addDiscount(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status === "cancelled") return badRequest(res, "Cannot add a discount to a cancelled booking.")
+
+  const label = String(req.body?.label ?? "").trim()
+  const amountNum = Number(req.body?.amount)
+  if (!label) return badRequest(res, "Enter a label for the discount.")
+  if (!Number.isFinite(amountNum) || amountNum <= 0) return badRequest(res, "Enter a valid discount amount.")
+
+  reservation.discounts.push({ label, amount: amountNum })
+  applyLedgerTotals(reservation)
+  reservation.history.push({ action: "discount_added", by: req.auth.userId ?? null, note: `${label}: ₹${amountNum}` })
+  await reservation.save()
 
   await reservation.populate(RESERVATION_DETAIL_POPULATE)
   res.json({ reservation })

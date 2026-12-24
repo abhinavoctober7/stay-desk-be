@@ -6,7 +6,7 @@ async function main() {
   await connectDb()
   const app = createApp()
   app.listen(env.port, () => {
-    console.log(`🚀 STAY DESK API listening on http://localhost:${env.port}`)
+    console.log(`🚀 STAY PILOT API listening on http://localhost:${env.port}`)
   })
 }
 

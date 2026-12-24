@@ -6,6 +6,9 @@ import {
   cancelReservation,
   checkInReservation,
   checkOutReservation,
+  addPayment,
+  addCharge,
+  addDiscount,
 } from "../controllers/reservation.controller.js"
 import { requireAuth } from "../lib/auth.js"
 
@@ -18,5 +21,8 @@ router.post("/", createReservation)
 router.patch("/:id/cancel", cancelReservation)
 router.patch("/:id/check-in", checkInReservation)
 router.patch("/:id/check-out", checkOutReservation)
+router.post("/:id/payments", addPayment)
+router.post("/:id/charges", addCharge)
+router.post("/:id/discounts", addDiscount)
 
 export default router
