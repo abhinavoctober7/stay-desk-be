@@ -111,9 +111,11 @@ owned by the tenant, validates every room belongs to that property, rejects
 overlapping bookings per room (`findConflictingReservation` — any
 non-cancelled reservation whose date range intersects), creates-or-reuses a
 `Guest`, computes `pricing` (`subtotal` = sum of `nightlyRate * nights` per
-room; `taxAmount` is always `0` — property-level tax configuration was
-removed, this field only stays nonzero on reservations created before that
-change), and sets `balanceDue = max(0, totalAmount - advancePaid)`.
+room; `taxAmount` = India hotel-accommodation GST on room rent, SAC 996311 —
+a fixed government slab decided per room per night and summed, not a
+per-property setting: ≤₹7,500/night → 5%, >₹7,500/night → 18%, see
+`computePricing`/`gstRateForNightlyRate`), and sets `balanceDue = max(0,
+totalAmount - advancePaid)`.
 
 ### Payment ledger (Booking Module)
 

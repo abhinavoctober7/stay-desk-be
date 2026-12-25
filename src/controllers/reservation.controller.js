@@ -44,12 +44,30 @@ async function findConflictingReservation({ roomId, checkInDate, checkOutDate, e
   return Reservation.findOne(query).select("_id reservationCode").lean()
 }
 
-// Property-level tax configuration was removed — new bookings always carry
-// taxAmount: 0. The field stays on the schema/API response so reservations
-// created before the removal keep displaying their original (nonzero) tax.
+// India hotel-accommodation GST slabs (SAC 996311) — the rate is a fixed
+// government bracket, not a per-property setting (property-level tax
+// configuration was removed entirely). The test is per room, per night
+// ("per unit per day, not total invoice value"), so each room's own
+// nightlyRate decides its slab independently of every other room or the
+// booking's total value. Room rent only — ad-hoc charges (room service,
+// late checkout, etc.) are untaxed here by design.
+//   ≤ ₹7,500/night → 5%  (2.5% CGST + 2.5% SGST), ITC not available
+//   > ₹7,500/night → 18% (9% CGST + 9% SGST), ITC available
+// ITC eligibility affects the property's own GST return, not what the
+// guest is charged, so it isn't tracked here.
+const GST_THRESHOLD_PER_NIGHT = 7500
+const GST_RATE_CONCESSIONAL = 0.05
+const GST_RATE_STANDARD = 0.18
+
+function gstRateForNightlyRate(nightlyRate) {
+  return nightlyRate <= GST_THRESHOLD_PER_NIGHT ? GST_RATE_CONCESSIONAL : GST_RATE_STANDARD
+}
+
 function computePricing({ rooms, nights }) {
   const subtotal = rooms.reduce((sum, room) => sum + room.nightlyRate * nights, 0)
-  return { subtotal, taxAmount: 0, totalAmount: subtotal }
+  const rawTax = rooms.reduce((sum, room) => sum + room.nightlyRate * nights * gstRateForNightlyRate(room.nightlyRate), 0)
+  const taxAmount = Math.round(rawTax * 100) / 100
+  return { subtotal, taxAmount, totalAmount: subtotal + taxAmount }
 }
 
 const PAYMENT_METHODS = ["cash", "upi", "card", "bank_transfer", "other"]
