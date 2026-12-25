@@ -25,12 +25,16 @@ const upload = multer({
     }
     cb(null, true)
   },
-}).single("idScan")
+}).fields([
+  { name: "idScanFront", maxCount: 1 },
+  { name: "idScanBack", maxCount: 1 },
+])
 
-// Guest ID-proof scans (e.g. Aadhaar) attached while creating a guest — a
-// single image, 5MB cap. Served back from /uploads (see app.js). Wrapped so
-// multer/fileFilter errors reach errorHandler.js as a normal 400 instead of
-// an unhandled 500 (multer's own errors don't set `.status`).
+// Guest ID-proof scans (e.g. Aadhaar front + back) attached while creating a
+// guest — up to two images, 5MB cap each. Served back from /uploads (see
+// app.js). Wrapped so multer/fileFilter errors reach errorHandler.js as a
+// normal 400 instead of an unhandled 500 (multer's own errors don't set
+// `.status`).
 export function uploadGuestDocument(req, res, next) {
   upload(req, res, (err) => {
     if (!err) return next()

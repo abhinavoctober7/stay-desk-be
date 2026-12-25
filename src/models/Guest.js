@@ -15,6 +15,9 @@ const GuestSchema = new mongoose.Schema(
         number: { type: String, trim: true, required: true },
         issuingCountry: { type: String, trim: true, default: null },
         fileUrl: { type: String, default: null },
+        // Aadhaar scans come in a front (photo/name/DOB) and back (address/QR)
+        // pair — one document entry per side uploaded, sharing the same number.
+        side: { type: String, enum: ["front", "back"], default: null },
         verified: { type: Boolean, default: false },
       },
     ],

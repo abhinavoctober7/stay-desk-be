@@ -50,16 +50,23 @@ export async function createGuest(req, res) {
   const aadhaarResult = sanitizeAadhaarNumber(aadhaarNumber)
   if (aadhaarResult.error) return badRequest(res, aadhaarResult.error)
 
-  const documents = [
-    {
+  // multer (guestDocumentUpload.js, .fields()) — req.files.idScanFront/Back
+  // are each present only when that side was attached; one document entry
+  // per side actually uploaded, same Aadhaar number on both.
+  const frontFile = req.files?.idScanFront?.[0]
+  const backFile = req.files?.idScanBack?.[0]
+  const documents = [frontFile, backFile]
+    .map((file, i) => (file ? { side: i === 0 ? "front" : "back", file } : null))
+    .filter(Boolean)
+    .map(({ side, file }) => ({
       type: "aadhaar",
       number: aadhaarResult.value,
-      // multer (guestDocumentUpload.js) — present only when a scan was
-      // attached; the Aadhaar number can still be entered/edited manually
-      // without one.
-      fileUrl: req.file ? `/uploads/guest-documents/${req.file.filename}` : null,
-    },
-  ]
+      side,
+      fileUrl: `/uploads/guest-documents/${file.filename}`,
+    }))
+  if (documents.length === 0) {
+    documents.push({ type: "aadhaar", number: aadhaarResult.value, fileUrl: null })
+  }
 
   const guest = await Guest.create({
     tenantId: req.auth.tenantId,
