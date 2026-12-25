@@ -17,20 +17,30 @@
     },
     {
       "parameters": {
+        "jsCode": "// Explicitly decode via n8n's binary helper rather than referencing\n// $binary.image.data directly in a downstream expression - with\n// binaryDataMode=filesystem (common on self-hosted instances), that\n// implicit resolution doesn't reliably produce clean base64, which is\n// what caused OpenAI's \"Invalid base64 image_url\" error.\nconst item = $input.first()\nconst buffer = await this.helpers.getBinaryDataBuffer(0, 'image')\n\nreturn [{\n  json: {\n    imageBase64: buffer.toString('base64'),\n    imageMimeType: item.binary.image.mimeType,\n    side: item.json.side || null\n  },\n  binary: item.binary\n}]"
+      },
+      "id": "a1a1a1a1-0005-4000-8000-000000000005",
+      "name": "Prepare Image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [350, 300]
+    },
+    {
+      "parameters": {
         "method": "POST",
         "url": "https://api.openai.com/v1/chat/completions",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ {\n  model: \"gpt-4o\",\n  response_format: { type: \"json_object\" },\n  max_tokens: 500,\n  messages: [\n    {\n      role: \"system\",\n      content: \"You are an OCR assistant that extracts structured data from photos of Indian Aadhaar cards. Always respond with ONLY a single valid JSON object - no markdown, no code fences, no extra text.\"\n    },\n    {\n      role: \"user\",\n      content: [\n        {\n          type: \"text\",\n          text: \"Extract fields from this Aadhaar card image (it may be the front or back side). Return a JSON object with exactly these keys: \\\"name\\\" (full name as printed, in Title Case, or null if not visible on this side), \\\"aadhaarNumber\\\" (the 12-digit Aadhaar number with no spaces, or null), \\\"phone\\\" (a phone number if printed or handwritten on the card, or null - most Aadhaar cards do not print one), \\\"address\\\" (the full address as a single string, usually only on the back side, or null). Use null for anything not visible on this specific image - never guess or invent a value.\"\n        },\n        {\n          type: \"image_url\",\n          image_url: { url: \"data:\" + $binary.image.mimeType + \";base64,\" + $binary.image.data }\n        }\n      ]\n    }\n  ]\n} }}",
+        "jsonBody": "={{ {\n  model: \"gpt-4o\",\n  response_format: { type: \"json_object\" },\n  max_tokens: 500,\n  messages: [\n    {\n      role: \"system\",\n      content: \"You are an OCR assistant that extracts structured data from photos of Indian Aadhaar cards. Always respond with ONLY a single valid JSON object - no markdown, no code fences, no extra text.\"\n    },\n    {\n      role: \"user\",\n      content: [\n        {\n          type: \"text\",\n          text: \"Extract fields from this Aadhaar card image (it may be the front or back side). Return a JSON object with exactly these keys: \\\"name\\\" (full name as printed, in Title Case, or null if not visible on this side), \\\"aadhaarNumber\\\" (the 12-digit Aadhaar number with no spaces, or null), \\\"phone\\\" (a phone number if printed or handwritten on the card, or null - most Aadhaar cards do not print one), \\\"address\\\" (the full address as a single string, usually only on the back side, or null). Use null for anything not visible on this specific image - never guess or invent a value.\"\n        },\n        {\n          type: \"image_url\",\n          image_url: { url: \"data:\" + $json.imageMimeType + \";base64,\" + $json.imageBase64 }\n        }\n      ]\n    }\n  ]\n} }}",
         "options": {}
       },
       "id": "a1a1a1a1-0002-4000-8000-000000000002",
       "name": "OpenAI Vision",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [460, 300],
+      "position": [570, 300],
       "credentials": {
         "httpHeaderAuth": {
           "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
@@ -46,7 +56,7 @@
       "name": "Parse Extracted Fields",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [680, 300]
+      "position": [790, 300]
     },
     {
       "parameters": {
@@ -58,11 +68,14 @@
       "name": "Respond to Webhook",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [900, 300]
+      "position": [1010, 300]
     }
   ],
   "connections": {
     "Webhook": {
+      "main": [[{ "node": "Prepare Image", "type": "main", "index": 0 }]]
+    },
+    "Prepare Image": {
       "main": [[{ "node": "OpenAI Vision", "type": "main", "index": 0 }]]
     },
     "OpenAI Vision": {

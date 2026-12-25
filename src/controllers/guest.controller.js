@@ -100,11 +100,14 @@ export async function scanAadhaarDocument(req, res) {
   let n8nResponse
   try {
     n8nResponse = await fetch(env.n8nAadhaarWebhookUrl, { method: "POST", body: forwardForm, signal: timeout })
-  } catch {
+  } catch (err) {
+    console.error("[scanAadhaarDocument] fetch to n8n failed:", err)
     return res.status(502).json({ error: "Couldn't reach the Aadhaar scanning service. Enter the details manually." })
   }
 
   if (!n8nResponse.ok) {
+    const bodyText = await n8nResponse.text().catch(() => "<unreadable>")
+    console.error(`[scanAadhaarDocument] n8n responded ${n8nResponse.status}:`, bodyText)
     return res.status(502).json({ error: "The Aadhaar scanning service couldn't read this image. Enter the details manually." })
   }
 
