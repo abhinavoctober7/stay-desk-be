@@ -5,12 +5,14 @@ function badRequest(res, error) {
 }
 
 const AADHAAR_PATTERN = /^\d{12}$/
+const PHONE_PATTERN = /^\d{10}$/
 
 // Normalizes "1234 5678 9012" / "1234-5678-9012" style input down to 12
 // bare digits before validating — how Aadhaar numbers are usually displayed.
+// Required (not optional) — createGuest's only caller (Create Booking's
+// guest form) always collects it alongside the scan.
 function sanitizeAadhaarNumber(value) {
-  if (!value) return { value: null }
-  const digits = String(value).replace(/[\s-]/g, "")
+  const digits = String(value ?? "").replace(/[\s-]/g, "")
   if (!AADHAAR_PATTERN.test(digits)) return { error: "Enter a valid 12-digit Aadhaar number." }
   return { value: digits }
 }
@@ -42,28 +44,30 @@ export async function createGuest(req, res) {
   const { name, email, phone, nationality, address, aadhaarNumber } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid guest name.")
 
+  if (!PHONE_PATTERN.test(String(phone ?? "").trim())) return badRequest(res, "Enter a valid 10-digit phone number.")
+  if (!address || String(address).trim().length < 5) return badRequest(res, "Enter the guest's address.")
+
   const aadhaarResult = sanitizeAadhaarNumber(aadhaarNumber)
   if (aadhaarResult.error) return badRequest(res, aadhaarResult.error)
 
-  const documents = []
-  if (aadhaarResult.value) {
-    documents.push({
+  const documents = [
+    {
       type: "aadhaar",
       number: aadhaarResult.value,
       // multer (guestDocumentUpload.js) — present only when a scan was
       // attached; the Aadhaar number can still be entered/edited manually
       // without one.
       fileUrl: req.file ? `/uploads/guest-documents/${req.file.filename}` : null,
-    })
-  }
+    },
+  ]
 
   const guest = await Guest.create({
     tenantId: req.auth.tenantId,
     name: String(name).trim(),
     email: email ? String(email).trim().toLowerCase() : null,
-    phone: phone ? String(phone).trim() : null,
+    phone: String(phone).trim(),
     nationality: nationality ? String(nationality).trim() : null,
-    address: address ? String(address).trim() : null,
+    address: String(address).trim(),
     documents,
   })
 
