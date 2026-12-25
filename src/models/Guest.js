@@ -8,9 +8,10 @@ const GuestSchema = new mongoose.Schema(
     email: { type: String, trim: true, lowercase: true, default: null },
     phone: { type: String, trim: true, default: null },
     nationality: { type: String, trim: true, default: null },
+    address: { type: String, trim: true, default: null },
     documents: [
       {
-        type: { type: String, enum: ["passport", "national_id", "driving_license"], required: true },
+        type: { type: String, enum: ["passport", "national_id", "driving_license", "aadhaar"], required: true },
         number: { type: String, trim: true, required: true },
         issuingCountry: { type: String, trim: true, default: null },
         fileUrl: { type: String, default: null },

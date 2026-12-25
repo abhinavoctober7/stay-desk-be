@@ -1,3 +1,4 @@
+import path from "path"
 import express from "express"
 import cors from "cors"
 import cookieParser from "cookie-parser"
@@ -16,6 +17,10 @@ export function createApp() {
   )
   app.use(express.json())
   app.use(cookieParser())
+
+  // Uploaded guest ID-proof scans (guestDocumentUpload.js) — served as
+  // static files, linked to via `documents[].fileUrl` on the Guest model.
+  app.use("/uploads", express.static(path.join(process.cwd(), "uploads")))
 
   app.get("/health", (req, res) => res.json({ ok: true }))
   app.use("/api", routes)

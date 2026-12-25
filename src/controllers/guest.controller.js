@@ -4,6 +4,17 @@ function badRequest(res, error) {
   return res.status(400).json({ error })
 }
 
+const AADHAAR_PATTERN = /^\d{12}$/
+
+// Normalizes "1234 5678 9012" / "1234-5678-9012" style input down to 12
+// bare digits before validating — how Aadhaar numbers are usually displayed.
+function sanitizeAadhaarNumber(value) {
+  if (!value) return { value: null }
+  const digits = String(value).replace(/[\s-]/g, "")
+  if (!AADHAAR_PATTERN.test(digits)) return { error: "Enter a valid 12-digit Aadhaar number." }
+  return { value: digits }
+}
+
 // Reservations search-or-create a guest by phone/name rather than picking
 // from a fixed list — this powers that typeahead (PRD.md §4.4 "Capture guest
 // information and contact details").
@@ -28,8 +39,23 @@ export async function getGuest(req, res) {
 }
 
 export async function createGuest(req, res) {
-  const { name, email, phone, nationality } = req.body ?? {}
+  const { name, email, phone, nationality, address, aadhaarNumber } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid guest name.")
+
+  const aadhaarResult = sanitizeAadhaarNumber(aadhaarNumber)
+  if (aadhaarResult.error) return badRequest(res, aadhaarResult.error)
+
+  const documents = []
+  if (aadhaarResult.value) {
+    documents.push({
+      type: "aadhaar",
+      number: aadhaarResult.value,
+      // multer (guestDocumentUpload.js) — present only when a scan was
+      // attached; the Aadhaar number can still be entered/edited manually
+      // without one.
+      fileUrl: req.file ? `/uploads/guest-documents/${req.file.filename}` : null,
+    })
+  }
 
   const guest = await Guest.create({
     tenantId: req.auth.tenantId,
@@ -37,6 +63,8 @@ export async function createGuest(req, res) {
     email: email ? String(email).trim().toLowerCase() : null,
     phone: phone ? String(phone).trim() : null,
     nationality: nationality ? String(nationality).trim() : null,
+    address: address ? String(address).trim() : null,
+    documents,
   })
 
   res.json({ guest })
@@ -46,7 +74,7 @@ export async function updateGuest(req, res) {
   const guest = await Guest.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!guest) return res.status(404).json({ error: "Guest not found." })
 
-  const { name, email, phone, nationality } = req.body ?? {}
+  const { name, email, phone, nationality, address } = req.body ?? {}
   if (name !== undefined) {
     if (String(name).trim().length < 2) return badRequest(res, "Enter a valid guest name.")
     guest.name = String(name).trim()
@@ -54,6 +82,7 @@ export async function updateGuest(req, res) {
   if (email !== undefined) guest.email = email ? String(email).trim().toLowerCase() : null
   if (phone !== undefined) guest.phone = phone ? String(phone).trim() : null
   if (nationality !== undefined) guest.nationality = nationality ? String(nationality).trim() : null
+  if (address !== undefined) guest.address = address ? String(address).trim() : null
 
   await guest.save()
   res.json({ guest })
