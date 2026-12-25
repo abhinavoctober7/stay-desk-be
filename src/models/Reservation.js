@@ -23,12 +23,27 @@ const ReservationRoomSchema = new mongoose.Schema(
   { _id: false }
 )
 
+// Create Booking's Step 1 "source of coming" — where this booking originated.
+// Fixed set rather than free text so reporting can group by it reliably.
+export const BOOKING_SOURCES = [
+  "walk_in",
+  "direct_phone_email",
+  "website",
+  "ota_booking_com",
+  "ota_makemytrip",
+  "ota_agoda",
+  "travel_agent",
+  "corporate",
+  "referral",
+]
+
 const ReservationSchema = new mongoose.Schema(
   {
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true, index: true },
     propertyId: { type: mongoose.Schema.Types.ObjectId, ref: "Property", required: true, index: true },
     reservationCode: { type: String, required: true, trim: true, unique: true },
     guestId: { type: mongoose.Schema.Types.ObjectId, ref: "Guest", required: true },
+    source: { type: String, enum: BOOKING_SOURCES, required: true },
     status: {
       type: String,
       enum: ["confirmed", "checked_in", "checked_out", "cancelled"],
@@ -38,6 +53,10 @@ const ReservationSchema = new mongoose.Schema(
     checkInDate: { type: Date, required: true },
     checkOutDate: { type: Date, required: true },
     rooms: { type: [ReservationRoomSchema], validate: (v) => v.length > 0 },
+    // Children don't get their own Guest record/ID documents (Create
+    // Booking's Step 2 just counts them) — adults are represented by
+    // guestId + rooms[].guestIds instead.
+    childrenCount: { type: Number, default: 0, min: 0 },
 
     pricing: {
       subtotal: { type: Number, required: true, min: 0 },

@@ -2,7 +2,7 @@ import crypto from "crypto"
 import Property from "../models/Property.js"
 import Room from "../models/Room.js"
 import Guest from "../models/Guest.js"
-import Reservation from "../models/Reservation.js"
+import Reservation, { BOOKING_SOURCES } from "../models/Reservation.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -171,6 +171,8 @@ export async function createReservation(req, res) {
     guestId,
     guest,
     additionalGuestIds,
+    source,
+    childrenCount,
     checkInDate: checkInRaw,
     checkOutDate: checkOutRaw,
     rooms,
@@ -180,6 +182,11 @@ export async function createReservation(req, res) {
 
   const property = await requireOwnedProperty(req, propertyId)
   if (!property) return res.status(404).json({ error: "Property not found." })
+
+  if (!BOOKING_SOURCES.includes(source)) return badRequest(res, "Select how this guest found you.")
+
+  const children = childrenCount === "" || childrenCount == null ? 0 : Number(childrenCount)
+  if (!Number.isInteger(children) || children < 0) return badRequest(res, "Enter a valid number of children.")
 
   const checkInDate = parseDate(checkInRaw)
   const checkOutDate = parseDate(checkOutRaw)
@@ -260,6 +267,8 @@ export async function createReservation(req, res) {
     propertyId,
     reservationCode,
     guestId: guestDoc._id,
+    source,
+    childrenCount: children,
     status: "confirmed",
     checkInDate,
     checkOutDate,
