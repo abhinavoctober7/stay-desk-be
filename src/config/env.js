@@ -18,9 +18,9 @@ export const env = {
   clientOrigins: (process.env.CLIENT_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean),
   devTestPhone: process.env.DEV_TEST_PHONE || null,
   devTestOtp: process.env.DEV_TEST_OTP || null,
-  // n8n workflow (GPT-4o Vision) that extracts name/Aadhaar number/phone/
-  // address from an Aadhaar card image — see guest.controller.js
-  // scanAadhaarDocument. Optional: unset simply disables that one endpoint
-  // rather than failing startup.
-  n8nAadhaarWebhookUrl: process.env.N8N_AADHAAR_WEBHOOK_URL || null,
+  // OpenAI (GPT-4o Vision) extracts name/Aadhaar number/phone/address from
+  // an Aadhaar card image — see guest.controller.js scanAadhaarDocument.
+  // Optional: unset simply disables that one endpoint rather than failing
+  // startup.
+  openAiApiKey: process.env.OPENAI_API_KEY || null,
 }

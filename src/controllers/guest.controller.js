@@ -82,49 +82,99 @@ export async function createGuest(req, res) {
   res.json({ guest })
 }
 
-// Proxies one Aadhaar card image (front or back) to the n8n workflow that
-// extracts name/Aadhaar number/phone/address via GPT-4o Vision — replaces
-// the old in-browser tesseract.js OCR. Kept server-side so the n8n webhook
-// URL (and whatever auth it needs) never reaches the browser bundle.
+const AADHAAR_SCAN_SYSTEM_PROMPT =
+  "You are an OCR assistant that extracts structured data from photos of Indian Aadhaar cards. Always respond with ONLY a single valid JSON object - no markdown, no code fences, no extra text."
+
+function aadhaarScanUserPrompt() {
+  return (
+    "Extract fields from this Aadhaar card image (it may be the front or back side). Return a JSON object " +
+    'with exactly these keys: "name" (full name as printed, in Title Case, or null if not visible on this ' +
+    'side), "aadhaarNumber" (the 12-digit Aadhaar number with no spaces, or null), "phone" (a phone number if ' +
+    'printed or handwritten on the card, or null - most Aadhaar cards do not print one), "address" (the full ' +
+    "address as a single string, usually only on the back side, or null). Use null for anything not visible " +
+    "on this specific image - never guess or invent a value."
+  )
+}
+
+function cleanScanField(value) {
+  if (value == null) return null
+  const str = String(value).trim()
+  return str.length ? str : null
+}
+
+function cleanScanAadhaarNumber(value) {
+  if (value == null) return null
+  const digits = String(value).replace(/\D/g, "")
+  return digits.length === 12 ? digits : null
+}
+
+// Calls OpenAI (GPT-4o Vision) directly with one Aadhaar card image (front
+// or back) and extracts name/Aadhaar number/phone/address — replaces both
+// the old in-browser tesseract.js OCR and the n8n-proxy approach. Kept
+// server-side so the API key never reaches the browser bundle.
 export async function scanAadhaarDocument(req, res) {
-  if (!env.n8nAadhaarWebhookUrl) {
+  if (!env.openAiApiKey) {
     return res.status(500).json({ error: "Aadhaar scanning isn't configured on this server." })
   }
   if (!req.file) return badRequest(res, "Attach an image to scan.")
 
-  const forwardForm = new FormData()
-  forwardForm.append("image", new Blob([req.file.buffer], { type: req.file.mimetype }), req.file.originalname)
-  if (req.body?.side) forwardForm.append("side", String(req.body.side))
-
-  const timeout = AbortSignal.timeout(30_000)
-  let n8nResponse
-  try {
-    n8nResponse = await fetch(env.n8nAadhaarWebhookUrl, { method: "POST", body: forwardForm, signal: timeout })
-  } catch (err) {
-    console.error("[scanAadhaarDocument] fetch to n8n failed:", err)
-    return res.status(502).json({ error: "Couldn't reach the Aadhaar scanning service. Enter the details manually." })
+  const base64Image = req.file.buffer.toString("base64")
+  const body = {
+    model: "gpt-4o",
+    response_format: { type: "json_object" },
+    max_tokens: 500,
+    messages: [
+      { role: "system", content: AADHAAR_SCAN_SYSTEM_PROMPT },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: aadhaarScanUserPrompt() },
+          { type: "image_url", image_url: { url: `data:${req.file.mimetype};base64,${base64Image}` } },
+        ],
+      },
+    ],
   }
 
-  if (!n8nResponse.ok) {
-    const bodyText = await n8nResponse.text().catch(() => "<unreadable>")
-    console.error(`[scanAadhaarDocument] n8n responded ${n8nResponse.status}:`, bodyText)
-    return res.status(502).json({ error: "The Aadhaar scanning service couldn't read this image. Enter the details manually." })
+  const timeout = AbortSignal.timeout(30_000)
+  let openAiResponse
+  try {
+    openAiResponse = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.openAiApiKey}` },
+      body: JSON.stringify(body),
+      signal: timeout,
+    })
+  } catch (err) {
+    console.error("[scanAadhaarDocument] fetch to OpenAI failed:", err)
+    return res.status(502).json({ error: "Couldn't reach the scanning service. Enter the details manually." })
+  }
+
+  if (!openAiResponse.ok) {
+    const bodyText = await openAiResponse.text().catch(() => "<unreadable>")
+    console.error(`[scanAadhaarDocument] OpenAI responded ${openAiResponse.status}:`, bodyText)
+    return res.status(502).json({ error: "The scanning service couldn't read this image. Enter the details manually." })
   }
 
   let payload
   try {
-    payload = await n8nResponse.json()
+    payload = await openAiResponse.json()
   } catch {
-    return res.status(502).json({ error: "The Aadhaar scanning service returned an unexpected response." })
+    return res.status(502).json({ error: "The scanning service returned an unexpected response." })
   }
 
-  const fields = payload?.fields ?? payload ?? {}
+  let parsed = {}
+  try {
+    parsed = JSON.parse(payload?.choices?.[0]?.message?.content ?? "{}")
+  } catch {
+    parsed = {}
+  }
+
   res.json({
     fields: {
-      name: fields.name || null,
-      aadhaarNumber: fields.aadhaarNumber || null,
-      phone: fields.phone || null,
-      address: fields.address || null,
+      name: cleanScanField(parsed.name),
+      aadhaarNumber: cleanScanAadhaarNumber(parsed.aadhaarNumber),
+      phone: cleanScanField(parsed.phone),
+      address: cleanScanField(parsed.address),
     },
   })
 }
