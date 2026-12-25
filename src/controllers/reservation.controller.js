@@ -142,6 +142,7 @@ export async function listReservations(req, res) {
     .populate("guestId", "name phone email")
     .populate("rooms.roomId", "roomNumber")
     .populate("rooms.roomTypeId", "name")
+    .populate("rooms.guestIds", "name phone")
     .sort({ checkInDate: -1 })
     .lean()
 
@@ -161,6 +162,7 @@ export async function createReservation(req, res) {
     propertyId,
     guestId,
     guest,
+    additionalGuestIds,
     checkInDate: checkInRaw,
     checkOutDate: checkOutRaw,
     rooms,
@@ -177,6 +179,20 @@ export async function createReservation(req, res) {
   if (checkOutDate <= checkInDate) return badRequest(res, "Check-out date must be after check-in date.")
 
   if (!Array.isArray(rooms) || rooms.length === 0) return badRequest(res, "Select at least one room.")
+
+  // A booking can carry more than one guest (Create Booking's "+ Add Guest").
+  // There's no per-room assignment UI, so every additional guest rides along
+  // on every room in the booking — guestId itself stays the single primary
+  // contact.
+  let additionalGuestDocs = []
+  if (Array.isArray(additionalGuestIds) && additionalGuestIds.length > 0) {
+    additionalGuestDocs = await Guest.find({ _id: { $in: additionalGuestIds }, tenantId: req.auth.tenantId })
+      .select("_id")
+      .lean()
+    if (additionalGuestDocs.length !== additionalGuestIds.length) {
+      return badRequest(res, "One or more additional guests are invalid.")
+    }
+  }
 
   const roomIds = rooms.map((r) => r.roomId)
   const roomDocs = await Room.find({
@@ -198,7 +214,12 @@ export async function createReservation(req, res) {
     const conflict = await findConflictingReservation({ roomId: roomDoc._id, checkInDate, checkOutDate })
     if (conflict) return badRequest(res, `Room ${roomDoc.roomNumber} is already booked for these dates (${conflict.reservationCode}).`)
 
-    reservationRooms.push({ roomId: roomDoc._id, roomTypeId: roomDoc.roomTypeId, nightlyRate, guestIds: [] })
+    reservationRooms.push({
+      roomId: roomDoc._id,
+      roomTypeId: roomDoc.roomTypeId,
+      nightlyRate,
+      guestIds: additionalGuestDocs.map((g) => g._id),
+    })
   }
 
   let guestDoc = null
@@ -242,6 +263,7 @@ export async function createReservation(req, res) {
     history: [{ action: "created", by: req.auth.userId ?? null }],
   })
 
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
   res.json({ reservation })
 }
 
