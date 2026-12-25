@@ -10,10 +10,11 @@ const PHONE_PATTERN = /^\d{10}$/
 
 // Normalizes "1234 5678 9012" / "1234-5678-9012" style input down to 12
 // bare digits before validating — how Aadhaar numbers are usually displayed.
-// Required (not optional) — createGuest's only caller (Create Booking's
-// guest form) always collects it alongside the scan.
+// Optional — only the main guest's form requires it; additional guests
+// (Create Booking Step 3) can be created with just a name.
 function sanitizeAadhaarNumber(value) {
   const digits = String(value ?? "").replace(/[\s-]/g, "")
+  if (!digits) return { value: null }
   if (!AADHAAR_PATTERN.test(digits)) return { error: "Enter a valid 12-digit Aadhaar number." }
   return { value: digits }
 }
@@ -45,27 +46,37 @@ export async function createGuest(req, res) {
   const { name, email, phone, nationality, address, aadhaarNumber } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid guest name.")
 
-  if (!PHONE_PATTERN.test(String(phone ?? "").trim())) return badRequest(res, "Enter a valid 10-digit phone number.")
-  if (!address || String(address).trim().length < 5) return badRequest(res, "Enter the guest's address.")
+  // Only name is required — the main guest's own form still enforces the
+  // rest client-side, but additional guests (Create Booking Step 3) can be
+  // saved with just a name, so each of these only validates format when a
+  // value is actually present.
+  const phoneTrimmed = String(phone ?? "").trim()
+  if (phoneTrimmed && !PHONE_PATTERN.test(phoneTrimmed)) return badRequest(res, "Enter a valid 10-digit phone number.")
+
+  const addressTrimmed = String(address ?? "").trim()
+  if (addressTrimmed && addressTrimmed.length < 5) return badRequest(res, "Enter the guest's address.")
 
   const aadhaarResult = sanitizeAadhaarNumber(aadhaarNumber)
   if (aadhaarResult.error) return badRequest(res, aadhaarResult.error)
 
   // multer (guestDocumentUpload.js, .fields()) — req.files.idScanFront/Back
   // are each present only when that side was attached; one document entry
-  // per side actually uploaded, same Aadhaar number on both.
+  // per side actually uploaded, same Aadhaar number on both. No Aadhaar
+  // number at all means no documents, scanned or not.
   const frontFile = req.files?.idScanFront?.[0]
   const backFile = req.files?.idScanBack?.[0]
-  const documents = [frontFile, backFile]
-    .map((file, i) => (file ? { side: i === 0 ? "front" : "back", file } : null))
-    .filter(Boolean)
-    .map(({ side, file }) => ({
-      type: "aadhaar",
-      number: aadhaarResult.value,
-      side,
-      fileUrl: `/uploads/guest-documents/${file.filename}`,
-    }))
-  if (documents.length === 0) {
+  const documents = aadhaarResult.value
+    ? [frontFile, backFile]
+        .map((file, i) => (file ? { side: i === 0 ? "front" : "back", file } : null))
+        .filter(Boolean)
+        .map(({ side, file }) => ({
+          type: "aadhaar",
+          number: aadhaarResult.value,
+          side,
+          fileUrl: `/uploads/guest-documents/${file.filename}`,
+        }))
+    : []
+  if (aadhaarResult.value && documents.length === 0) {
     documents.push({ type: "aadhaar", number: aadhaarResult.value, fileUrl: null })
   }
 
@@ -73,9 +84,9 @@ export async function createGuest(req, res) {
     tenantId: req.auth.tenantId,
     name: String(name).trim(),
     email: email ? String(email).trim().toLowerCase() : null,
-    phone: String(phone).trim(),
+    phone: phoneTrimmed || null,
     nationality: nationality ? String(nationality).trim() : null,
-    address: String(address).trim(),
+    address: addressTrimmed || null,
     documents,
   })
 
