@@ -18,6 +18,14 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+// Today at UTC midnight, matching how parseDate() represents a date-only
+// ISO string like "2026-12-26" — so comparing against it lines up with the
+// calendar day the client actually sent, not the server's current time.
+function todayDateOnly() {
+  const now = new Date()
+  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))
+}
+
 function nightsBetween(checkIn, checkOut) {
   return Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24))
 }
@@ -176,6 +184,7 @@ export async function createReservation(req, res) {
   const checkInDate = parseDate(checkInRaw)
   const checkOutDate = parseDate(checkOutRaw)
   if (!checkInDate || !checkOutDate) return badRequest(res, "Select valid check-in and check-out dates.")
+  if (checkInDate < todayDateOnly()) return badRequest(res, "Check-in date can't be in the past.")
   if (checkOutDate <= checkInDate) return badRequest(res, "Check-out date must be after check-in date.")
 
   if (!Array.isArray(rooms) || rooms.length === 0) return badRequest(res, "Select at least one room.")
