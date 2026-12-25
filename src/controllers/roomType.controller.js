@@ -19,6 +19,28 @@ function sanitizeAmenities(amenities) {
   return amenities.map((a) => String(a).trim()).filter(Boolean)
 }
 
+// Base price, max occupancy and max child occupancy are all required
+// (Property Settings §6's Add/Edit Room Type form) — returns either
+// `{ error }` or the parsed `{ price, occupancy, childOccupancy }`.
+function parseRoomTypeNumbers({ basePrice, maxOccupancy, maxChildOccupancy }) {
+  const price = Number(basePrice)
+  if (basePrice === "" || basePrice == null || !Number.isFinite(price) || price < 0) {
+    return { error: "Enter a valid base price." }
+  }
+
+  const occupancy = Number(maxOccupancy)
+  if (maxOccupancy === "" || maxOccupancy == null || !Number.isFinite(occupancy) || occupancy < 1) {
+    return { error: "Enter a valid max occupancy." }
+  }
+
+  const childOccupancy = Number(maxChildOccupancy)
+  if (maxChildOccupancy === "" || maxChildOccupancy == null || !Number.isFinite(childOccupancy) || childOccupancy < 0) {
+    return { error: "Enter a valid max child occupancy." }
+  }
+
+  return { price, occupancy, childOccupancy }
+}
+
 export async function listRoomTypes(req, res) {
   const { propertyId } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
@@ -35,18 +57,9 @@ export async function createRoomType(req, res) {
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid room type name.")
 
-  const price = basePrice === "" || basePrice == null ? null : Number(basePrice)
-  if (price != null && (!Number.isFinite(price) || price < 0)) return badRequest(res, "Enter a valid base price.")
-
-  const occupancy = maxOccupancy === "" || maxOccupancy == null ? null : Number(maxOccupancy)
-  if (occupancy != null && (!Number.isFinite(occupancy) || occupancy < 1)) {
-    return badRequest(res, "Enter a valid max occupancy.")
-  }
-
-  const childOccupancy = maxChildOccupancy === "" || maxChildOccupancy == null ? null : Number(maxChildOccupancy)
-  if (childOccupancy != null && (!Number.isFinite(childOccupancy) || childOccupancy < 0)) {
-    return badRequest(res, "Enter a valid max child occupancy.")
-  }
+  const parsed = parseRoomTypeNumbers({ basePrice, maxOccupancy, maxChildOccupancy })
+  if (parsed.error) return badRequest(res, parsed.error)
+  const { price, occupancy, childOccupancy } = parsed
 
   const roomType = await RoomType.create({
     tenantId: req.auth.tenantId,
@@ -69,18 +82,9 @@ export async function updateRoomType(req, res) {
   const { name, basePrice, maxOccupancy, maxChildOccupancy, amenities, description } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid room type name.")
 
-  const price = basePrice === "" || basePrice == null ? null : Number(basePrice)
-  if (price != null && (!Number.isFinite(price) || price < 0)) return badRequest(res, "Enter a valid base price.")
-
-  const occupancy = maxOccupancy === "" || maxOccupancy == null ? null : Number(maxOccupancy)
-  if (occupancy != null && (!Number.isFinite(occupancy) || occupancy < 1)) {
-    return badRequest(res, "Enter a valid max occupancy.")
-  }
-
-  const childOccupancy = maxChildOccupancy === "" || maxChildOccupancy == null ? null : Number(maxChildOccupancy)
-  if (childOccupancy != null && (!Number.isFinite(childOccupancy) || childOccupancy < 0)) {
-    return badRequest(res, "Enter a valid max child occupancy.")
-  }
+  const parsed = parseRoomTypeNumbers({ basePrice, maxOccupancy, maxChildOccupancy })
+  if (parsed.error) return badRequest(res, parsed.error)
+  const { price, occupancy, childOccupancy } = parsed
 
   roomType.name = String(name).trim()
   roomType.basePrice = price
