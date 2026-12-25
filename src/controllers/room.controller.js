@@ -16,10 +16,12 @@ export async function listRooms(req, res) {
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
 
   // `basePrice` is populated alongside `name` so Reservations' create flow
-  // (CreateReservationModal) can prefill a room's nightly rate when selected
-  // — RoomsCard/RoomStatus only read `.name` and ignore the extra field.
+  // (CreateReservationModal) can prefill a room's nightly rate when selected;
+  // `maxOccupancy`/`maxChildOccupancy` let it cap Adults/Children to what the
+  // selected rooms can actually hold — RoomsCard/RoomStatus only read `.name`
+  // and ignore the extra fields.
   const rooms = await Room.find({ tenantId: req.auth.tenantId, propertyId, status: "active" })
-    .populate("roomTypeId", "name basePrice")
+    .populate("roomTypeId", "name basePrice maxOccupancy maxChildOccupancy")
     .sort({ createdAt: 1 })
     .lean()
 

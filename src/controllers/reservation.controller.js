@@ -1,6 +1,7 @@
 import crypto from "crypto"
 import Property from "../models/Property.js"
 import Room from "../models/Room.js"
+import RoomType from "../models/RoomType.js"
 import Guest from "../models/Guest.js"
 import Reservation, { BOOKING_SOURCES } from "../models/Reservation.js"
 
@@ -236,6 +237,22 @@ export async function createReservation(req, res) {
       nightlyRate,
       guestIds: additionalGuestDocs.map((g) => g._id),
     })
+  }
+
+  // Adults (guestId + additionalGuestIds) and children can't exceed what
+  // the selected rooms' room types actually hold, summed across every
+  // selected room — mirrors CreateReservationModal's live Adults/Children
+  // cap, re-checked here since the client could be bypassed.
+  const roomTypeIds = [...new Set(reservationRooms.map((r) => String(r.roomTypeId)))]
+  const roomTypeDocs = await RoomType.find({ _id: { $in: roomTypeIds } }).select("maxOccupancy maxChildOccupancy").lean()
+  if (roomTypeDocs.length === roomTypeIds.length && roomTypeDocs.every((t) => t.maxOccupancy != null)) {
+    const maxAdults = roomTypeDocs.reduce((sum, t) => sum + t.maxOccupancy, 0)
+    const maxChildren = roomTypeDocs.reduce((sum, t) => sum + (t.maxChildOccupancy ?? 0), 0)
+    const adults = 1 + additionalGuestDocs.length
+    if (adults > maxAdults) return badRequest(res, `Selected room(s) hold at most ${maxAdults} adult${maxAdults === 1 ? "" : "s"}.`)
+    if (children > maxChildren) {
+      return badRequest(res, `Selected room(s) hold at most ${maxChildren} child${maxChildren === 1 ? "" : "ren"}.`)
+    }
   }
 
   let guestDoc = null
