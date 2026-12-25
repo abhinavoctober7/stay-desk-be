@@ -174,6 +174,7 @@ export async function createReservation(req, res) {
     additionalGuestIds,
     source,
     childrenCount,
+    children: childrenDetailsRaw,
     checkInDate: checkInRaw,
     checkOutDate: checkOutRaw,
     rooms,
@@ -188,6 +189,20 @@ export async function createReservation(req, res) {
 
   const children = childrenCount === "" || childrenCount == null ? 0 : Number(childrenCount)
   if (!Number.isInteger(children) || children < 0) return badRequest(res, "Enter a valid number of children.")
+
+  // Each child's name/age is optional — only keep rows that have at least
+  // one of the two filled in, same "blank row contributes nothing" rule as
+  // additional guests.
+  const childDetails = Array.isArray(childrenDetailsRaw)
+    ? childrenDetailsRaw
+        .map((c) => {
+          const name = c?.name ? String(c.name).trim() : null
+          const age = c?.age === "" || c?.age == null ? null : Number(c.age)
+          if (age != null && (!Number.isFinite(age) || age < 0)) return undefined
+          return name || age != null ? { name, age } : null
+        })
+        .filter((c) => c !== undefined && c !== null)
+    : []
 
   const checkInDate = parseDate(checkInRaw)
   const checkOutDate = parseDate(checkOutRaw)
@@ -286,6 +301,7 @@ export async function createReservation(req, res) {
     guestId: guestDoc._id,
     source,
     childrenCount: children,
+    children: childDetails,
     status: "confirmed",
     checkInDate,
     checkOutDate,

@@ -53,10 +53,22 @@ const ReservationSchema = new mongoose.Schema(
     checkInDate: { type: Date, required: true },
     checkOutDate: { type: Date, required: true },
     rooms: { type: [ReservationRoomSchema], validate: (v) => v.length > 0 },
-    // Children don't get their own Guest record/ID documents (Create
-    // Booking's Step 2 just counts them) — adults are represented by
-    // guestId + rooms[].guestIds instead.
+    // Children don't get their own Guest record/ID documents (no KYC) —
+    // adults are represented by guestId + rooms[].guestIds instead. `children`
+    // is optional per-child name/age (Create Booking Step 3); `childrenCount`
+    // (Step 2) is the source of truth for occupancy and can exceed
+    // children.length if some rows were left blank.
     childrenCount: { type: Number, default: 0, min: 0 },
+    children: {
+      type: [
+        {
+          name: { type: String, trim: true, default: null },
+          age: { type: Number, default: null, min: 0 },
+          _id: false,
+        },
+      ],
+      default: [],
+    },
 
     pricing: {
       subtotal: { type: Number, required: true, min: 0 },
