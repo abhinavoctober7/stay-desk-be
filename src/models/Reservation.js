@@ -45,6 +45,12 @@ const ReservationSchema = new mongoose.Schema(
       totalAmount: { type: Number, required: true, min: 0 },
       currency: { type: String, default: "INR" },
     },
+    // Whether each room's nightlyRate (as entered) already included GST —
+    // if so, pricing.subtotal/taxAmount were back-calculated out of it
+    // rather than added on top. Purely a record of how this booking's
+    // pricing was computed (reservation.controller.js computePricing);
+    // doesn't affect anything after creation.
+    taxInclusive: { type: Boolean, default: false },
     advancePaid: { type: Number, default: 0, min: 0 },
     balanceDue: { type: Number, required: true },
 

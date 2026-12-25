@@ -63,9 +63,28 @@ function gstRateForNightlyRate(nightlyRate) {
   return nightlyRate <= GST_THRESHOLD_PER_NIGHT ? GST_RATE_CONCESSIONAL : GST_RATE_STANDARD
 }
 
-function computePricing({ rooms, nights }) {
-  const subtotal = rooms.reduce((sum, room) => sum + room.nightlyRate * nights, 0)
-  const rawTax = rooms.reduce((sum, room) => sum + room.nightlyRate * nights * gstRateForNightlyRate(room.nightlyRate), 0)
+// `taxInclusive`: when true, each room's nightlyRate is treated as the
+// already-tax-included price (what the guest actually pays per night) —
+// the base rent and GST are back-calculated out of it rather than added on
+// top. The slab test still uses the entered rate itself (the actual
+// tariff charged), same as the exclusive case.
+function computePricing({ rooms, nights, taxInclusive = false }) {
+  let subtotal = 0
+  let rawTax = 0
+
+  for (const room of rooms) {
+    const gstRate = gstRateForNightlyRate(room.nightlyRate)
+    if (taxInclusive) {
+      const baseRate = room.nightlyRate / (1 + gstRate)
+      subtotal += baseRate * nights
+      rawTax += (room.nightlyRate - baseRate) * nights
+    } else {
+      subtotal += room.nightlyRate * nights
+      rawTax += room.nightlyRate * gstRate * nights
+    }
+  }
+
+  subtotal = Math.round(subtotal * 100) / 100
   const taxAmount = Math.round(rawTax * 100) / 100
   return { subtotal, taxAmount, totalAmount: subtotal + taxAmount }
 }
@@ -138,8 +157,16 @@ export async function getReservation(req, res) {
 }
 
 export async function createReservation(req, res) {
-  const { propertyId, guestId, guest, checkInDate: checkInRaw, checkOutDate: checkOutRaw, rooms, advancePaid } =
-    req.body ?? {}
+  const {
+    propertyId,
+    guestId,
+    guest,
+    checkInDate: checkInRaw,
+    checkOutDate: checkOutRaw,
+    rooms,
+    advancePaid,
+    taxInclusive,
+  } = req.body ?? {}
 
   const property = await requireOwnedProperty(req, propertyId)
   if (!property) return res.status(404).json({ error: "Property not found." })
@@ -191,7 +218,7 @@ export async function createReservation(req, res) {
   }
 
   const nights = nightsBetween(checkInDate, checkOutDate)
-  const { subtotal, taxAmount, totalAmount } = computePricing({ rooms: reservationRooms, nights })
+  const { subtotal, taxAmount, totalAmount } = computePricing({ rooms: reservationRooms, nights, taxInclusive: Boolean(taxInclusive) })
 
   const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
   if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
@@ -208,6 +235,7 @@ export async function createReservation(req, res) {
     checkOutDate,
     rooms: reservationRooms,
     pricing: { subtotal, taxAmount, totalAmount, currency: property.currency || "INR" },
+    taxInclusive: Boolean(taxInclusive),
     advancePaid: advance,
     balanceDue: Math.max(0, totalAmount - advance),
     createdBy: req.auth.userId ?? null,
