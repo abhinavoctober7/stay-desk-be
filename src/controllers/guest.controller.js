@@ -1,4 +1,5 @@
 import Guest from "../models/Guest.js"
+import { env } from "../config/env.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -79,6 +80,50 @@ export async function createGuest(req, res) {
   })
 
   res.json({ guest })
+}
+
+// Proxies one Aadhaar card image (front or back) to the n8n workflow that
+// extracts name/Aadhaar number/phone/address via GPT-4o Vision — replaces
+// the old in-browser tesseract.js OCR. Kept server-side so the n8n webhook
+// URL (and whatever auth it needs) never reaches the browser bundle.
+export async function scanAadhaarDocument(req, res) {
+  if (!env.n8nAadhaarWebhookUrl) {
+    return res.status(500).json({ error: "Aadhaar scanning isn't configured on this server." })
+  }
+  if (!req.file) return badRequest(res, "Attach an image to scan.")
+
+  const forwardForm = new FormData()
+  forwardForm.append("image", new Blob([req.file.buffer], { type: req.file.mimetype }), req.file.originalname)
+  if (req.body?.side) forwardForm.append("side", String(req.body.side))
+
+  const timeout = AbortSignal.timeout(30_000)
+  let n8nResponse
+  try {
+    n8nResponse = await fetch(env.n8nAadhaarWebhookUrl, { method: "POST", body: forwardForm, signal: timeout })
+  } catch {
+    return res.status(502).json({ error: "Couldn't reach the Aadhaar scanning service. Enter the details manually." })
+  }
+
+  if (!n8nResponse.ok) {
+    return res.status(502).json({ error: "The Aadhaar scanning service couldn't read this image. Enter the details manually." })
+  }
+
+  let payload
+  try {
+    payload = await n8nResponse.json()
+  } catch {
+    return res.status(502).json({ error: "The Aadhaar scanning service returned an unexpected response." })
+  }
+
+  const fields = payload?.fields ?? payload ?? {}
+  res.json({
+    fields: {
+      name: fields.name || null,
+      aadhaarNumber: fields.aadhaarNumber || null,
+      phone: fields.phone || null,
+      address: fields.address || null,
+    },
+  })
 }
 
 export async function updateGuest(req, res) {
