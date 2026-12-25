@@ -45,9 +45,9 @@ export function uploadGuestDocument(req, res, next) {
 }
 
 // In-memory, single-file upload for the Aadhaar-scan-extraction endpoint
-// (guest.controller.js scanAadhaarDocument) — this image is only forwarded
-// to the n8n webhook and never written to disk here (the final submit still
-// goes through uploadGuestDocument above, which does persist it).
+// (guest.controller.js scanAadhaarDocument) — this image is only sent to
+// OpenAI and never written to disk here (the final submit still goes
+// through uploadGuestDocument above, which does persist it).
 const scanUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
