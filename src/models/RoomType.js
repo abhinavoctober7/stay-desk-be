@@ -8,6 +8,7 @@ const RoomTypeSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true }, // "Deluxe", "Suite"
     basePrice: { type: Number, default: null, min: 0 },
     maxOccupancy: { type: Number, default: null, min: 1 },
+    maxChildOccupancy: { type: Number, default: null, min: 0 },
     amenities: [{ type: String, trim: true }], // "AC", "WiFi", "TV"
     description: { type: String, trim: true, default: null },
     status: { type: String, enum: ["active", "inactive"], default: "active" },
