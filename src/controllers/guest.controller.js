@@ -42,6 +42,26 @@ export async function getGuest(req, res) {
   res.json({ guest })
 }
 
+// Create Booking's Aadhaar scan step calls this right after OCR extracts an
+// Aadhaar number — an Aadhaar card never prints a phone number, but a
+// returning guest (stayed before, already has a Guest record on file) does
+// have one on file already. Exact 12-digit match only, since name alone is
+// too likely to collide across guests; returns the most recently updated
+// match if more than one somehow shares a number.
+export async function findGuestByAadhaar(req, res) {
+  const digits = String(req.query.aadhaarNumber ?? "").replace(/\D/g, "")
+  if (!AADHAAR_PATTERN.test(digits)) return res.json({ guest: null })
+
+  const guest = await Guest.findOne({
+    tenantId: req.auth.tenantId,
+    documents: { $elemMatch: { type: "aadhaar", number: digits } },
+  })
+    .sort({ updatedAt: -1 })
+    .lean()
+
+  res.json({ guest: guest ?? null })
+}
+
 export async function createGuest(req, res) {
   const { name, email, phone, nationality, address, aadhaarNumber } = req.body ?? {}
   if (!name || String(name).trim().length < 2) return badRequest(res, "Enter a valid guest name.")
