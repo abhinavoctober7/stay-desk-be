@@ -1,6 +1,7 @@
 import Property from "../models/Property.js"
 import RoomType from "../models/RoomType.js"
 import Room from "../models/Room.js"
+import Reservation from "../models/Reservation.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -12,7 +13,7 @@ async function requireOwnedProperty(req, propertyId) {
 }
 
 export async function listRooms(req, res) {
-  const { propertyId } = req.query
+  const { propertyId, checkInDate: checkInRaw, checkOutDate: checkOutRaw } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
 
   // `basePrice` is populated alongside `name` so Reservations' create flow
@@ -24,6 +25,34 @@ export async function listRooms(req, res) {
     .populate("roomTypeId", "name basePrice maxOccupancy maxChildOccupancy")
     .sort({ createdAt: 1 })
     .lean()
+
+  // Optional date-range availability — only computed when both dates are
+  // given and valid (Create Booking's room picker, once Step 2's dates are
+  // set). Marks each room with `availableForDates`; omitted entirely
+  // otherwise, so callers that don't care about dates (RoomsCard, Room
+  // Status) see rooms unchanged. Doesn't touch `housekeepingStatus` — a
+  // room can be housekeeping-"available" but still booked for these exact
+  // dates, or vice versa for a future date range.
+  const checkInDate = checkInRaw ? new Date(checkInRaw) : null
+  const checkOutDate = checkOutRaw ? new Date(checkOutRaw) : null
+  if (checkInDate && checkOutDate && !Number.isNaN(checkInDate.getTime()) && !Number.isNaN(checkOutDate.getTime())) {
+    const roomIds = rooms.map((r) => r._id)
+    const conflicts = await Reservation.find({
+      "rooms.roomId": { $in: roomIds },
+      status: { $ne: "cancelled" },
+      checkInDate: { $lt: checkOutDate },
+      checkOutDate: { $gt: checkInDate },
+    })
+      .select("rooms.roomId")
+      .lean()
+    const bookedRoomIds = new Set()
+    for (const reservation of conflicts) {
+      for (const room of reservation.rooms) bookedRoomIds.add(String(room.roomId))
+    }
+    for (const room of rooms) {
+      room.availableForDates = !bookedRoomIds.has(String(room._id))
+    }
+  }
 
   res.json({ rooms })
 }
