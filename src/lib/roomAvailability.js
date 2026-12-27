@@ -6,16 +6,19 @@ import Reservation from "../models/Reservation.js"
 // the frontend fire a second round trip). Mutates and returns `rooms`,
 // marking each with `availableForDates` — a room can be housekeeping-
 // "available" but still booked for these exact dates, or vice versa.
-export async function markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate }) {
+// `excludeReservationId` — Edit Booking's own grid: the reservation being
+// edited still owns its current rooms for these exact dates, so without
+// this its own rooms would show up "Booked" against itself.
+export async function markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate, excludeReservationId }) {
   const roomIds = rooms.map((r) => r._id)
-  const conflicts = await Reservation.find({
+  const query = {
     "rooms.roomId": { $in: roomIds },
     status: { $ne: "cancelled" },
     checkInDate: { $lt: checkOutDate },
     checkOutDate: { $gt: checkInDate },
-  })
-    .select("rooms.roomId")
-    .lean()
+  }
+  if (excludeReservationId) query._id = { $ne: excludeReservationId }
+  const conflicts = await Reservation.find(query).select("rooms.roomId").lean()
   const bookedRoomIds = new Set()
   for (const reservation of conflicts) {
     for (const room of reservation.rooms) bookedRoomIds.add(String(room.roomId))

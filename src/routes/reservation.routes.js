@@ -3,6 +3,7 @@ import {
   listReservations,
   getReservation,
   createReservation,
+  updateReservation,
   cancelReservation,
   checkInReservation,
   checkOutReservation,
@@ -18,6 +19,7 @@ router.use(requireAuth)
 router.get("/", listReservations)
 router.get("/:id", getReservation)
 router.post("/", createReservation)
+router.patch("/:id", updateReservation)
 router.patch("/:id/cancel", cancelReservation)
 router.patch("/:id/check-in", checkInReservation)
 router.patch("/:id/check-out", checkOutReservation)

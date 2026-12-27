@@ -182,10 +182,13 @@ export async function listReservations(req, res) {
   }
 
   const reservations = await Reservation.find(query)
-    .populate("guestId", "name phone email")
+    // `address`/`documents` included too — Edit/View Booking pre-fills its
+    // Guests step straight from this list's reservation objects (no second
+    // fetch), not just getReservation's full detail view.
+    .populate("guestId", "name phone email address documents")
     .populate("rooms.roomId", "roomNumber")
     .populate("rooms.roomTypeId", "name")
-    .populate("rooms.guestIds", "name phone")
+    .populate("rooms.guestIds", "name phone address documents")
     .sort({ checkInDate: -1 })
     .lean()
 
@@ -362,6 +365,7 @@ export async function createReservation(req, res) {
               email: guest.email ? String(guest.email).trim().toLowerCase() : null,
               phone: guest.phone ? String(guest.phone).trim() : null,
               nationality: guest.nationality ? String(guest.nationality).trim() : null,
+              address: guest.address ? String(guest.address).trim() : null,
             },
           ],
           { session }
@@ -426,6 +430,219 @@ export async function createReservation(req, res) {
         .sort({ createdAt: 1 })
         .lean()
       await markRoomsAvailableForDates({ rooms: freshRooms, checkInDate, checkOutDate })
+      return res.status(409).json({
+        error: err.conflict ? err.message : "One or more selected rooms were just booked by someone else for these dates.",
+        rooms: freshRooms,
+      })
+    }
+
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    throw err
+  }
+  await session.endSession()
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
+// Edit Booking — only while `confirmed` (same rule cancelReservation already
+// uses: once checked in, re-shuffling rooms/dates out from under a guest
+// who's already in-house doesn't make sense). Runs the exact same
+// transactional guard as createReservation (re-check + BookingNight's
+// unique index), since changing rooms/dates here can race a concurrent
+// booking exactly the same way creating one can — PLUS it first releases
+// this reservation's OWN existing nights so it isn't blocked by itself.
+export async function updateReservation(req, res) {
+  const existing = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!existing) return res.status(404).json({ error: "Booking not found." })
+  if (existing.status !== "confirmed") return badRequest(res, "Only a confirmed booking can be edited.")
+
+  const propertyId = String(existing.propertyId)
+  const property = await requireOwnedProperty(req, propertyId)
+  if (!property) return res.status(404).json({ error: "Property not found." })
+
+  const {
+    guestId,
+    guest,
+    additionalGuestIds,
+    source,
+    childrenCount,
+    children: childrenDetailsRaw,
+    checkInDate: checkInRaw,
+    checkOutDate: checkOutRaw,
+    rooms,
+    advancePaid,
+    taxInclusive,
+  } = req.body ?? {}
+
+  if (!BOOKING_SOURCES.includes(source)) return badRequest(res, "Select how this guest found you.")
+
+  const children = childrenCount === "" || childrenCount == null ? 0 : Number(childrenCount)
+  if (!Number.isInteger(children) || children < 0) return badRequest(res, "Enter a valid number of children.")
+
+  const childDetails = Array.isArray(childrenDetailsRaw)
+    ? childrenDetailsRaw
+        .map((c) => {
+          const name = c?.name ? String(c.name).trim() : null
+          const age = c?.age === "" || c?.age == null ? null : Number(c.age)
+          if (age != null && (!Number.isFinite(age) || age < 0)) return undefined
+          return name || age != null ? { name, age } : null
+        })
+        .filter((c) => c !== undefined && c !== null)
+    : []
+
+  const checkInDate = parseDate(checkInRaw)
+  const checkOutDate = parseDate(checkOutRaw)
+  if (!checkInDate || !checkOutDate) return badRequest(res, "Select valid check-in and check-out dates.")
+  if (checkOutDate <= checkInDate) return badRequest(res, "Check-out date must be after check-in date.")
+
+  if (!Array.isArray(rooms) || rooms.length === 0) return badRequest(res, "Select at least one room.")
+
+  let additionalGuestDocs = []
+  if (Array.isArray(additionalGuestIds) && additionalGuestIds.length > 0) {
+    additionalGuestDocs = await Guest.find({ _id: { $in: additionalGuestIds }, tenantId: req.auth.tenantId })
+      .select("_id")
+      .lean()
+    if (additionalGuestDocs.length !== additionalGuestIds.length) {
+      return badRequest(res, "One or more additional guests are invalid.")
+    }
+  }
+
+  const roomIds = rooms.map((r) => r.roomId)
+  const roomDocs = await Room.find({
+    _id: { $in: roomIds },
+    tenantId: req.auth.tenantId,
+    propertyId,
+    status: "active",
+  }).lean()
+  const roomDocById = new Map(roomDocs.map((r) => [String(r._id), r]))
+
+  const reservationRooms = []
+  for (const row of rooms) {
+    const roomDoc = roomDocById.get(String(row.roomId))
+    if (!roomDoc) return badRequest(res, "One or more selected rooms are invalid.")
+
+    const nightlyRate = row.nightlyRate === "" || row.nightlyRate == null ? null : Number(row.nightlyRate)
+    if (!Number.isFinite(nightlyRate) || nightlyRate < 0) return badRequest(res, "Enter a valid nightly rate for every room.")
+
+    reservationRooms.push({
+      roomId: roomDoc._id,
+      roomTypeId: roomDoc.roomTypeId,
+      nightlyRate,
+      guestIds: additionalGuestDocs.map((g) => g._id),
+    })
+  }
+
+  const roomTypeIds = [...new Set(reservationRooms.map((r) => String(r.roomTypeId)))]
+  const roomTypeDocs = await RoomType.find({ _id: { $in: roomTypeIds } }).select("maxOccupancy maxChildOccupancy").lean()
+  if (roomTypeDocs.length === roomTypeIds.length && roomTypeDocs.every((t) => t.maxOccupancy != null)) {
+    const maxAdults = roomTypeDocs.reduce((sum, t) => sum + t.maxOccupancy, 0)
+    const maxChildren = roomTypeDocs.reduce((sum, t) => sum + (t.maxChildOccupancy ?? 0), 0)
+    const adults = 1 + additionalGuestDocs.length
+    if (adults > maxAdults) return badRequest(res, `Selected room(s) hold at most ${maxAdults} adult${maxAdults === 1 ? "" : "s"}.`)
+    if (children > maxChildren) {
+      return badRequest(res, `Selected room(s) hold at most ${maxChildren} child${maxChildren === 1 ? "" : "ren"}.`)
+    }
+  }
+
+  if (!guestId && !guest?.name) return badRequest(res, "Select an existing guest or enter new guest details.")
+
+  const nights = nightsBetween(checkInDate, checkOutDate)
+  const { subtotal, taxAmount } = computePricing({ rooms: reservationRooms, nights, taxInclusive: Boolean(taxInclusive) })
+
+  const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
+  if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
+
+  const stayNights = nightsForStay(checkInDate, checkOutDate)
+  const reservationRoomIds = reservationRooms.map((r) => r.roomId)
+
+  const session = await mongoose.startSession()
+  let reservation
+  try {
+    await session.withTransaction(async () => {
+      // Free this booking's OWN current nights first — otherwise its
+      // existing BookingNight rows would make the re-check below see it as
+      // conflicting with itself.
+      await BookingNight.deleteMany({ reservationId: existing._id }, { session })
+
+      const conflict = await findConflictingReservation({
+        roomIds: reservationRoomIds,
+        checkInDate,
+        checkOutDate,
+        excludeReservationId: existing._id,
+        session,
+      })
+      if (conflict) {
+        const conflictingRoomId = reservationRooms.find((r) =>
+          conflict.rooms.some((cr) => String(cr.roomId) === String(r.roomId))
+        )?.roomId
+        const conflictingRoom = roomDocById.get(String(conflictingRoomId))
+        throw Object.assign(
+          new Error(
+            conflictingRoom
+              ? `Room ${conflictingRoom.roomNumber} is already booked for these dates (${conflict.reservationCode}).`
+              : `One or more selected rooms are already booked for these dates (${conflict.reservationCode}).`
+          ),
+          { status: 409, conflict: true }
+        )
+      }
+
+      let guestDoc
+      if (guestId) {
+        guestDoc = await Guest.findOne({ _id: guestId, tenantId: req.auth.tenantId }).session(session)
+        if (!guestDoc) throw Object.assign(new Error("Select a valid guest."), { status: 400 })
+      } else {
+        ;[guestDoc] = await Guest.create(
+          [
+            {
+              tenantId: req.auth.tenantId,
+              name: String(guest.name).trim(),
+              email: guest.email ? String(guest.email).trim().toLowerCase() : null,
+              phone: guest.phone ? String(guest.phone).trim() : null,
+              nationality: guest.nationality ? String(guest.nationality).trim() : null,
+              address: guest.address ? String(guest.address).trim() : null,
+            },
+          ],
+          { session }
+        )
+      }
+
+      reservation = await Reservation.findById(existing._id).session(session)
+      reservation.guestId = guestDoc._id
+      reservation.source = source
+      reservation.childrenCount = children
+      reservation.children = childDetails
+      reservation.checkInDate = checkInDate
+      reservation.checkOutDate = checkOutDate
+      reservation.rooms = reservationRooms
+      reservation.taxInclusive = Boolean(taxInclusive)
+      reservation.advancePaid = advance
+      reservation.pricing.subtotal = subtotal
+      reservation.pricing.taxAmount = taxAmount
+      // Preserves any charges/discounts/payments already on the ledger —
+      // same totals formula as applyLedgerTotals, just starting from this
+      // edit's freshly computed subtotal/taxAmount instead of the old ones.
+      applyLedgerTotals(reservation)
+      reservation.history.push({ action: "updated", by: req.auth.userId ?? null })
+      await reservation.save({ session })
+
+      await BookingNight.insertMany(
+        stayNights.flatMap((date) =>
+          reservationRoomIds.map((roomId) => ({ tenantId: req.auth.tenantId, propertyId, roomId, date, reservationId: reservation._id }))
+        ),
+        { session, ordered: true }
+      )
+    })
+  } catch (err) {
+    await session.endSession()
+    const target = duplicateKeyTarget(err)
+
+    if (target === "room_night" || err.conflict) {
+      const freshRooms = await Room.find({ tenantId: req.auth.tenantId, propertyId, status: "active" })
+        .populate("roomTypeId", "name basePrice maxOccupancy maxChildOccupancy")
+        .sort({ createdAt: 1 })
+        .lean()
+      await markRoomsAvailableForDates({ rooms: freshRooms, checkInDate, checkOutDate, excludeReservationId: existing._id })
       return res.status(409).json({
         error: err.conflict ? err.message : "One or more selected rooms were just booked by someone else for these dates.",
         rooms: freshRooms,

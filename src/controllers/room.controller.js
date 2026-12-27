@@ -13,7 +13,7 @@ async function requireOwnedProperty(req, propertyId) {
 }
 
 export async function listRooms(req, res) {
-  const { propertyId, checkInDate: checkInRaw, checkOutDate: checkOutRaw } = req.query
+  const { propertyId, checkInDate: checkInRaw, checkOutDate: checkOutRaw, excludeReservationId } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
 
   // `basePrice` is populated alongside `name` so Reservations' create flow
@@ -36,7 +36,7 @@ export async function listRooms(req, res) {
   const checkInDate = checkInRaw ? new Date(checkInRaw) : null
   const checkOutDate = checkOutRaw ? new Date(checkOutRaw) : null
   if (checkInDate && checkOutDate && !Number.isNaN(checkInDate.getTime()) && !Number.isNaN(checkOutDate.getTime())) {
-    await markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate })
+    await markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate, excludeReservationId: excludeReservationId || undefined })
   }
 
   res.json({ rooms })
