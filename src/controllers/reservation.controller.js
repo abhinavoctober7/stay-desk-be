@@ -1,9 +1,12 @@
 import crypto from "crypto"
+import mongoose from "mongoose"
 import Property from "../models/Property.js"
 import Room from "../models/Room.js"
 import RoomType from "../models/RoomType.js"
 import Guest from "../models/Guest.js"
 import Reservation, { BOOKING_SOURCES } from "../models/Reservation.js"
+import BookingNight from "../models/BookingNight.js"
+import { markRoomsAvailableForDates } from "../lib/roomAvailability.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -31,6 +34,31 @@ function nightsBetween(checkIn, checkOut) {
   return Math.round((checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60 * 24))
 }
 
+// One Date (UTC midnight) per night of the stay — check-in inclusive,
+// check-out exclusive. These are exactly the nights BookingNight's
+// unique(roomId, date) index locks per selected room.
+function nightsForStay(checkInDate, checkOutDate) {
+  const nights = []
+  for (let d = new Date(checkInDate); d < checkOutDate; d.setUTCDate(d.getUTCDate() + 1)) {
+    nights.push(new Date(d))
+  }
+  return nights
+}
+
+// Tells apart which unique index a duplicate-key error (code 11000) tripped
+// — a `BookingNight.insertMany` under `ordered: true` surfaces as a
+// MongoBulkWriteError whose first write error carries the real key info,
+// while a single `Reservation.create` duplicate surfaces the key directly.
+function duplicateKeyTarget(err) {
+  const writeError = err?.writeErrors?.[0]?.err ?? err?.writeErrors?.[0] ?? err
+  const code = writeError?.code ?? err?.code
+  if (code !== 11000) return null
+  const keys = Object.keys(writeError?.keyPattern ?? err?.keyPattern ?? {})
+  if (keys.includes("roomId") && keys.includes("date")) return "room_night"
+  if (keys.includes("idempotencyKey")) return "idempotency"
+  return "unknown"
+}
+
 async function generateReservationCode() {
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = `RES-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`
@@ -42,15 +70,21 @@ async function generateReservationCode() {
 
 // PRD.md §4.4 "Prevent conflicting room allocations" — a room can't be
 // allocated to two non-cancelled reservations over overlapping date ranges.
-async function findConflictingReservation({ roomId, checkInDate, checkOutDate, excludeReservationId }) {
+// Checks every room in `roomIds` in one query — createReservation's
+// transactional re-check (the read-based half of the guard; BookingNight's
+// unique index is the half that actually closes the race against a
+// concurrent submit landing between this check and the commit below).
+async function findConflictingReservation({ roomIds, checkInDate, checkOutDate, excludeReservationId, session }) {
   const query = {
-    "rooms.roomId": roomId,
+    "rooms.roomId": { $in: roomIds },
     status: { $ne: "cancelled" },
     checkInDate: { $lt: checkOutDate },
     checkOutDate: { $gt: checkInDate },
   }
   if (excludeReservationId) query._id = { $ne: excludeReservationId }
-  return Reservation.findOne(query).select("_id reservationCode").lean()
+  let q = Reservation.findOne(query).select("_id reservationCode rooms.roomId")
+  if (session) q = q.session(session)
+  return q.lean()
 }
 
 // India hotel-accommodation GST slabs (SAC 996311) — the rate is a fixed
@@ -180,10 +214,23 @@ export async function createReservation(req, res) {
     rooms,
     advancePaid,
     taxInclusive,
+    idempotencyKey: idempotencyKeyRaw,
   } = req.body ?? {}
 
   const property = await requireOwnedProperty(req, propertyId)
   if (!property) return res.status(404).json({ error: "Property not found." })
+
+  // One client-generated key per submit attempt (stable across retries of
+  // THAT attempt, e.g. a double-click) — a request replaying a key that
+  // already succeeded gets the same reservation back instead of a duplicate.
+  const idempotencyKey = idempotencyKeyRaw ? String(idempotencyKeyRaw).trim() || null : null
+  if (idempotencyKey) {
+    const existing = await Reservation.findOne({ tenantId: req.auth.tenantId, idempotencyKey })
+    if (existing) {
+      await existing.populate(RESERVATION_DETAIL_POPULATE)
+      return res.json({ reservation: existing })
+    }
+  }
 
   if (!BOOKING_SOURCES.includes(source)) return badRequest(res, "Select how this guest found you.")
 
@@ -243,9 +290,6 @@ export async function createReservation(req, res) {
     const nightlyRate = row.nightlyRate === "" || row.nightlyRate == null ? null : Number(row.nightlyRate)
     if (!Number.isFinite(nightlyRate) || nightlyRate < 0) return badRequest(res, "Enter a valid nightly rate for every room.")
 
-    const conflict = await findConflictingReservation({ roomId: roomDoc._id, checkInDate, checkOutDate })
-    if (conflict) return badRequest(res, `Room ${roomDoc.roomNumber} is already booked for these dates (${conflict.reservationCode}).`)
-
     reservationRooms.push({
       roomId: roomDoc._id,
       roomTypeId: roomDoc.roomTypeId,
@@ -270,21 +314,7 @@ export async function createReservation(req, res) {
     }
   }
 
-  let guestDoc = null
-  if (guestId) {
-    guestDoc = await Guest.findOne({ _id: guestId, tenantId: req.auth.tenantId })
-    if (!guestDoc) return badRequest(res, "Select a valid guest.")
-  } else if (guest?.name) {
-    guestDoc = await Guest.create({
-      tenantId: req.auth.tenantId,
-      name: String(guest.name).trim(),
-      email: guest.email ? String(guest.email).trim().toLowerCase() : null,
-      phone: guest.phone ? String(guest.phone).trim() : null,
-      nationality: guest.nationality ? String(guest.nationality).trim() : null,
-    })
-  } else {
-    return badRequest(res, "Select an existing guest or enter new guest details.")
-  }
+  if (!guestId && !guest?.name) return badRequest(res, "Select an existing guest or enter new guest details.")
 
   const nights = nightsBetween(checkInDate, checkOutDate)
   const { subtotal, taxAmount, totalAmount } = computePricing({ rooms: reservationRooms, nights, taxInclusive: Boolean(taxInclusive) })
@@ -292,27 +322,120 @@ export async function createReservation(req, res) {
   const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
   if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
 
-  const reservationCode = await generateReservationCode()
+  // Every calendar night this booking occupies each selected room — exactly
+  // what BookingNight's unique(roomId, date) index locks below, so two
+  // concurrent submits for overlapping rooms/dates can't both commit even if
+  // they both pass the read-based re-check at the same instant.
+  const stayNights = nightsForStay(checkInDate, checkOutDate)
+  const reservationRoomIds = reservationRooms.map((r) => r.roomId)
 
-  const reservation = await Reservation.create({
-    tenantId: req.auth.tenantId,
-    propertyId,
-    reservationCode,
-    guestId: guestDoc._id,
-    source,
-    childrenCount: children,
-    children: childDetails,
-    status: "confirmed",
-    checkInDate,
-    checkOutDate,
-    rooms: reservationRooms,
-    pricing: { subtotal, taxAmount, totalAmount, currency: property.currency || "INR" },
-    taxInclusive: Boolean(taxInclusive),
-    advancePaid: advance,
-    balanceDue: Math.max(0, totalAmount - advance),
-    createdBy: req.auth.userId ?? null,
-    history: [{ action: "created", by: req.auth.userId ?? null }],
-  })
+  const session = await mongoose.startSession()
+  let reservation
+  try {
+    await session.withTransaction(async () => {
+      const conflict = await findConflictingReservation({ roomIds: reservationRoomIds, checkInDate, checkOutDate, session })
+      if (conflict) {
+        const conflictingRoomId = reservationRooms.find((r) =>
+          conflict.rooms.some((cr) => String(cr.roomId) === String(r.roomId))
+        )?.roomId
+        const conflictingRoom = roomDocById.get(String(conflictingRoomId))
+        throw Object.assign(
+          new Error(
+            conflictingRoom
+              ? `Room ${conflictingRoom.roomNumber} is already booked for these dates (${conflict.reservationCode}).`
+              : `One or more selected rooms are already booked for these dates (${conflict.reservationCode}).`
+          ),
+          { status: 409, conflict: true }
+        )
+      }
+
+      let guestDoc
+      if (guestId) {
+        guestDoc = await Guest.findOne({ _id: guestId, tenantId: req.auth.tenantId }).session(session)
+        if (!guestDoc) throw Object.assign(new Error("Select a valid guest."), { status: 400 })
+      } else {
+        ;[guestDoc] = await Guest.create(
+          [
+            {
+              tenantId: req.auth.tenantId,
+              name: String(guest.name).trim(),
+              email: guest.email ? String(guest.email).trim().toLowerCase() : null,
+              phone: guest.phone ? String(guest.phone).trim() : null,
+              nationality: guest.nationality ? String(guest.nationality).trim() : null,
+            },
+          ],
+          { session }
+        )
+      }
+
+      const reservationCode = await generateReservationCode()
+
+      ;[reservation] = await Reservation.create(
+        [
+          {
+            tenantId: req.auth.tenantId,
+            propertyId,
+            reservationCode,
+            guestId: guestDoc._id,
+            source,
+            childrenCount: children,
+            children: childDetails,
+            status: "confirmed",
+            checkInDate,
+            checkOutDate,
+            rooms: reservationRooms,
+            pricing: { subtotal, taxAmount, totalAmount, currency: property.currency || "INR" },
+            taxInclusive: Boolean(taxInclusive),
+            advancePaid: advance,
+            balanceDue: Math.max(0, totalAmount - advance),
+            idempotencyKey,
+            createdBy: req.auth.userId ?? null,
+            history: [{ action: "created", by: req.auth.userId ?? null }],
+          },
+        ],
+        { session }
+      )
+
+      // The atomic guard itself: if any of these nights is already taken,
+      // this throws a duplicate-key error and the whole transaction —
+      // including the Reservation doc just created above — rolls back.
+      await BookingNight.insertMany(
+        stayNights.flatMap((date) =>
+          reservationRoomIds.map((roomId) => ({ tenantId: req.auth.tenantId, propertyId, roomId, date, reservationId: reservation._id }))
+        ),
+        { session, ordered: true }
+      )
+    })
+  } catch (err) {
+    await session.endSession()
+    const target = duplicateKeyTarget(err)
+
+    if (target === "idempotency") {
+      // Lost a race against an identical in-flight request with the same
+      // key — it won, so hand back ITS reservation instead of erroring.
+      const existing = await Reservation.findOne({ tenantId: req.auth.tenantId, idempotencyKey })
+      if (existing) {
+        await existing.populate(RESERVATION_DETAIL_POPULATE)
+        return res.json({ reservation: existing })
+      }
+    }
+
+    if (target === "room_night" || err.conflict) {
+      const freshRooms = await Room.find({ tenantId: req.auth.tenantId, propertyId, status: "active" })
+        .populate("roomTypeId", "name basePrice maxOccupancy maxChildOccupancy")
+        .sort({ createdAt: 1 })
+        .lean()
+      await markRoomsAvailableForDates({ rooms: freshRooms, checkInDate, checkOutDate })
+      return res.status(409).json({
+        error: err.conflict ? err.message : "One or more selected rooms were just booked by someone else for these dates.",
+        rooms: freshRooms,
+      })
+    }
+
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    throw err
+  }
+  await session.endSession()
 
   await reservation.populate(RESERVATION_DETAIL_POPULATE)
   res.json({ reservation })
@@ -331,6 +454,11 @@ export async function cancelReservation(req, res) {
   reservation.cancellationReason = reason ? String(reason).trim() : null
   reservation.history.push({ action: "cancelled", by: req.auth.userId ?? null, note: reservation.cancellationReason })
   await reservation.save()
+
+  // Free up this booking's nights — otherwise BookingNight's unique
+  // (roomId, date) index would keep blocking those rooms/dates forever,
+  // even though the booking holding them no longer exists.
+  await BookingNight.deleteMany({ reservationId: reservation._id })
 
   // Populate the same shape as getReservation — the frontend reuses the same
   // detail view/component for both the initial load and the post-action state.

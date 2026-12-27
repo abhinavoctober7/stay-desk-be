@@ -85,6 +85,15 @@ const ReservationSchema = new mongoose.Schema(
     advancePaid: { type: Number, default: 0, min: 0 },
     balanceDue: { type: Number, required: true },
 
+    // Client-generated key (one per Create Booking submit attempt, stable
+    // across retries/double-clicks of that same attempt) — lets
+    // createReservation recognize "this exact request already succeeded"
+    // and hand back the existing reservation instead of creating a
+    // duplicate. The partial unique index below only indexes documents
+    // where it's an actual string, so the many reservations created without
+    // one (or by other callers) never collide with each other.
+    idempotencyKey: { type: String, default: null },
+
     // Payment ledger — additional payments collected after creation (the
     // "Cash In" action), on top of `advancePaid`. Amount Paid = advancePaid +
     // sum(payments.amount); kept as a separate array rather than merged into
@@ -140,5 +149,9 @@ const ReservationSchema = new mongoose.Schema(
 ReservationSchema.index({ tenantId: 1, propertyId: 1 })
 ReservationSchema.index({ propertyId: 1, checkInDate: 1, checkOutDate: 1 })
 ReservationSchema.index({ "rooms.roomId": 1, checkInDate: 1, checkOutDate: 1 })
+ReservationSchema.index(
+  { tenantId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } }
+)
 
 export default mongoose.models.Reservation || mongoose.model("Reservation", ReservationSchema)

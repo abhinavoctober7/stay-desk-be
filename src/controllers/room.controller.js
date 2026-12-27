@@ -1,7 +1,7 @@
 import Property from "../models/Property.js"
 import RoomType from "../models/RoomType.js"
 import Room from "../models/Room.js"
-import Reservation from "../models/Reservation.js"
+import { markRoomsAvailableForDates } from "../lib/roomAvailability.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -36,22 +36,7 @@ export async function listRooms(req, res) {
   const checkInDate = checkInRaw ? new Date(checkInRaw) : null
   const checkOutDate = checkOutRaw ? new Date(checkOutRaw) : null
   if (checkInDate && checkOutDate && !Number.isNaN(checkInDate.getTime()) && !Number.isNaN(checkOutDate.getTime())) {
-    const roomIds = rooms.map((r) => r._id)
-    const conflicts = await Reservation.find({
-      "rooms.roomId": { $in: roomIds },
-      status: { $ne: "cancelled" },
-      checkInDate: { $lt: checkOutDate },
-      checkOutDate: { $gt: checkInDate },
-    })
-      .select("rooms.roomId")
-      .lean()
-    const bookedRoomIds = new Set()
-    for (const reservation of conflicts) {
-      for (const room of reservation.rooms) bookedRoomIds.add(String(room.roomId))
-    }
-    for (const room of rooms) {
-      room.availableForDates = !bookedRoomIds.has(String(room._id))
-    }
+    await markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate })
   }
 
   res.json({ rooms })
