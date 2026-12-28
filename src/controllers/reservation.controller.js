@@ -7,6 +7,7 @@ import Guest from "../models/Guest.js"
 import Reservation, { BOOKING_SOURCES } from "../models/Reservation.js"
 import BookingNight from "../models/BookingNight.js"
 import { markRoomsAvailableForDates } from "../lib/roomAvailability.js"
+import { parsePagination, paginationMeta } from "../lib/pagination.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -160,17 +161,19 @@ const RESERVATION_DETAIL_POPULATE = [
 ]
 
 export async function listReservations(req, res) {
-  const { propertyId, status, search = "", from, to } = req.query
+  const { propertyId, status, search = "", from, to, page: pageRaw, limit: limitRaw } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
 
-  const query = { tenantId: req.auth.tenantId, propertyId }
-  if (status) query.status = status
+  // Base filter shared by both the page of results and the status tab
+  // counts below — everything EXCEPT status itself, so switching tabs
+  // never changes what the other tabs' counts show.
+  const baseQuery = { tenantId: req.auth.tenantId, propertyId }
 
   // Overlap filter: reservations whose stay intersects [from, to].
   const fromDate = from ? parseDate(from) : null
   const toDate = to ? parseDate(to) : null
-  if (toDate) query.checkInDate = { $lte: toDate }
-  if (fromDate) query.checkOutDate = { $gte: fromDate }
+  if (toDate) baseQuery.checkInDate = { $lte: toDate }
+  if (fromDate) baseQuery.checkOutDate = { $gte: fromDate }
 
   const term = String(search).trim()
   if (term) {
@@ -178,21 +181,53 @@ export async function listReservations(req, res) {
     const matchingGuests = await Guest.find({ tenantId: req.auth.tenantId, $or: [{ name: regex }, { phone: regex }] })
       .select("_id")
       .lean()
-    query.$or = [{ reservationCode: regex }, { guestId: { $in: matchingGuests.map((g) => g._id) } }]
+    baseQuery.$or = [{ reservationCode: regex }, { guestId: { $in: matchingGuests.map((g) => g._id) } }]
   }
 
-  const reservations = await Reservation.find(query)
-    // `address`/`documents` included too — Edit/View Booking pre-fills its
-    // Guests step straight from this list's reservation objects (no second
-    // fetch), not just getReservation's full detail view.
-    .populate("guestId", "name phone email address documents")
-    .populate("rooms.roomId", "roomNumber")
-    .populate("rooms.roomTypeId", "name")
-    .populate("rooms.guestIds", "name phone address documents")
-    .sort({ checkInDate: -1 })
-    .lean()
+  // `status` — comma-separated (e.g. "confirmed" for Upcoming,
+  // "checked_out,cancelled" for History, all four for "All").
+  const statuses = status
+    ? String(status)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null
+  const query = statuses ? { ...baseQuery, status: { $in: statuses } } : baseQuery
 
-  res.json({ reservations })
+  const { page, limit, skip } = parsePagination({ page: pageRaw, limit: limitRaw }, { defaultLimit: 50, maxLimit: 200 })
+
+  const [reservations, total, statusCounts] = await Promise.all([
+    Reservation.find(query)
+      // `address`/`documents` included too — Edit/View Booking pre-fills its
+      // Guests step straight from this list's reservation objects (no second
+      // fetch), not just getReservation's full detail view.
+      .populate("guestId", "name phone email address documents")
+      .populate("rooms.roomId", "roomNumber")
+      .populate("rooms.roomTypeId", "name")
+      .populate("rooms.guestIds", "name phone address documents")
+      .sort({ checkInDate: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    Reservation.countDocuments(query),
+    // Unlike .find()/.countDocuments(), aggregate()'s $match does no
+    // automatic string->ObjectId casting — tenantId/propertyId have to be
+    // cast explicitly or this silently matches nothing.
+    Reservation.aggregate([
+      {
+        $match: {
+          ...baseQuery,
+          tenantId: new mongoose.Types.ObjectId(req.auth.tenantId),
+          propertyId: new mongoose.Types.ObjectId(propertyId),
+        },
+      },
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+    ]),
+  ])
+
+  const statusCountMap = Object.fromEntries(statusCounts.map((s) => [s._id, s.count]))
+
+  res.json({ reservations, statusCounts: statusCountMap, ...paginationMeta({ page, limit, total }) })
 }
 
 export async function getReservation(req, res) {
