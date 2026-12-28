@@ -70,15 +70,16 @@ async function generateReservationCode() {
 }
 
 // PRD.md §4.4 "Prevent conflicting room allocations" — a room can't be
-// allocated to two non-cancelled reservations over overlapping date ranges.
-// Checks every room in `roomIds` in one query — createReservation's
-// transactional re-check (the read-based half of the guard; BookingNight's
-// unique index is the half that actually closes the race against a
-// concurrent submit landing between this check and the commit below).
+// allocated to two non-cancelled, non-no-show reservations over overlapping
+// date ranges. Checks every room in `roomIds` in one query —
+// createReservation's transactional re-check (the read-based half of the
+// guard; BookingNight's unique index is the half that actually closes the
+// race against a concurrent submit landing between this check and the
+// commit below).
 async function findConflictingReservation({ roomIds, checkInDate, checkOutDate, excludeReservationId, session }) {
   const query = {
     "rooms.roomId": { $in: roomIds },
-    status: { $ne: "cancelled" },
+    status: { $nin: ["cancelled", "no_show"] },
     checkInDate: { $lt: checkOutDate },
     checkOutDate: { $gt: checkInDate },
   }
@@ -188,7 +189,13 @@ export async function listReservations(req, res) {
     ])
     // "Upcoming"/"Checked in"/"Checked out"/"Cancelled" — same labels
     // StatusBadge.jsx shows, so searching what's on screen actually works.
-    const STATUS_LABELS = { confirmed: "Upcoming", checked_in: "Checked in", checked_out: "Checked out", cancelled: "Cancelled" }
+    const STATUS_LABELS = {
+      confirmed: "Upcoming",
+      checked_in: "Checked in",
+      checked_out: "Checked out",
+      cancelled: "Cancelled",
+      no_show: "No Show",
+    }
     const matchingStatuses = Object.entries(STATUS_LABELS)
       .filter(([, label]) => regex.test(label))
       .map(([value]) => value)
@@ -738,6 +745,25 @@ export async function cancelReservation(req, res) {
   // detail view/component for both the initial load and the post-action state.
   await reservation.populate(RESERVATION_DETAIL_POPULATE)
 
+  res.json({ reservation })
+}
+
+// No-show — a confirmed guest who never arrived. Distinct from cancellation
+// (which is a staff/guest decision made ahead of time) for reporting: a
+// property wants to know how often booked guests simply didn't show up.
+// Same effect as cancelling otherwise — frees the room for other bookings.
+export async function markNoShow(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed booking can be marked no-show.")
+
+  reservation.status = "no_show"
+  reservation.history.push({ action: "marked_no_show", by: req.auth.userId ?? null })
+  await reservation.save()
+
+  await BookingNight.deleteMany({ reservationId: reservation._id })
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
   res.json({ reservation })
 }
 

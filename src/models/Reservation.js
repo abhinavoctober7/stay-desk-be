@@ -46,7 +46,7 @@ const ReservationSchema = new mongoose.Schema(
     source: { type: String, enum: BOOKING_SOURCES, required: true },
     status: {
       type: String,
-      enum: ["confirmed", "checked_in", "checked_out", "cancelled"],
+      enum: ["confirmed", "checked_in", "checked_out", "cancelled", "no_show"],
       default: "confirmed",
       index: true,
     },

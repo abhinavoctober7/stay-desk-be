@@ -5,6 +5,7 @@ import {
   createReservation,
   updateReservation,
   cancelReservation,
+  markNoShow,
   checkInReservation,
   checkOutReservation,
   transferRoom,
@@ -22,6 +23,7 @@ router.get("/:id", getReservation)
 router.post("/", createReservation)
 router.patch("/:id", updateReservation)
 router.patch("/:id/cancel", cancelReservation)
+router.patch("/:id/no-show", markNoShow)
 router.patch("/:id/check-in", checkInReservation)
 router.patch("/:id/check-out", checkOutReservation)
 router.patch("/:id/transfer-room", transferRoom)

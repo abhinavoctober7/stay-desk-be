@@ -13,7 +13,7 @@ export async function markRoomsAvailableForDates({ rooms, checkInDate, checkOutD
   const roomIds = rooms.map((r) => r._id)
   const query = {
     "rooms.roomId": { $in: roomIds },
-    status: { $ne: "cancelled" },
+    status: { $nin: ["cancelled", "no_show"] },
     checkInDate: { $lt: checkOutDate },
     checkOutDate: { $gt: checkInDate },
   }
