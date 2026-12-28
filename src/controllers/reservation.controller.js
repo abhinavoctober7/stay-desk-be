@@ -792,6 +792,99 @@ export async function checkOutReservation(req, res) {
   res.json({ reservation })
 }
 
+// Room transfer — move a checked-in guest to a different physical room.
+// v1 scope: same room type only (no price change / proration), so this is
+// purely a housekeeping/assignment change, not a pricing one. Only the
+// NIGHTS NOT YET STAYED move to the new room — the nights already spent in
+// the old room keep their BookingNight rows there (nothing to free, the
+// stay already happened), matching how updateReservation only ever
+// re-books nights that still matter going forward.
+export async function transferRoom(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status !== "checked_in") return badRequest(res, "Only a checked-in booking can transfer rooms.")
+
+  const { fromRoomId, toRoomId } = req.body ?? {}
+  const roomEntry = reservation.rooms.find((r) => String(r.roomId) === String(fromRoomId))
+  if (!roomEntry) return badRequest(res, "That room isn't part of this booking.")
+  if (!toRoomId || String(fromRoomId) === String(toRoomId)) return badRequest(res, "Select a different room to transfer to.")
+
+  const toRoom = await Room.findOne({
+    _id: toRoomId,
+    tenantId: req.auth.tenantId,
+    propertyId: reservation.propertyId,
+    status: "active",
+  }).lean()
+  if (!toRoom) return badRequest(res, "Select a valid room.")
+  if (String(toRoom.roomTypeId) !== String(roomEntry.roomTypeId)) {
+    return badRequest(res, "The new room must be the same room type — transferring to a different room type isn't supported yet.")
+  }
+
+  const today = todayDateOnly()
+  const remainingNights = nightsForStay(reservation.checkInDate, reservation.checkOutDate).filter((d) => d >= today)
+
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      // Only the remaining nights matter here — same window `remainingNights`
+      // above is built from, not the reservation's original (possibly
+      // already-past) check-in date.
+      const conflict = await findConflictingReservation({
+        roomIds: [toRoomId],
+        checkInDate: today,
+        checkOutDate: reservation.checkOutDate,
+        excludeReservationId: reservation._id,
+        session,
+      })
+      if (conflict) {
+        throw Object.assign(
+          new Error(`Room ${toRoom.roomNumber} is already booked for these dates (${conflict.reservationCode}).`),
+          { status: 409, conflict: true }
+        )
+      }
+
+      await BookingNight.deleteMany({ reservationId: reservation._id, roomId: fromRoomId, date: { $gte: today } }, { session })
+      if (remainingNights.length > 0) {
+        await BookingNight.insertMany(
+          remainingNights.map((date) => ({
+            tenantId: reservation.tenantId,
+            propertyId: reservation.propertyId,
+            roomId: toRoomId,
+            date,
+            reservationId: reservation._id,
+          })),
+          { session, ordered: true }
+        )
+      }
+
+      roomEntry.roomId = toRoomId
+      reservation.history.push({
+        action: "room_transferred",
+        by: req.auth.userId ?? null,
+        note: `Room ${toRoom.roomNumber}`,
+      })
+      await reservation.save({ session })
+    })
+  } catch (err) {
+    await session.endSession()
+    const target = duplicateKeyTarget(err)
+    if (target === "room_night" || err.conflict) {
+      return res.status(409).json({
+        error: err.conflict ? err.message : `Room ${toRoom.roomNumber} was just booked by someone else for these dates.`,
+      })
+    }
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    throw err
+  }
+  await session.endSession()
+
+  await Room.updateOne({ _id: fromRoomId }, { housekeepingStatus: "dirty" })
+  await Room.updateOne({ _id: toRoomId }, { housekeepingStatus: "occupied" })
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
 // Booking Module payment ledger — "Cash In" plus ad-hoc post-booking
 // charges/discounts. Additive-only (no edit/delete) and blocked once a
 // booking is cancelled, since there's nothing left to settle.
