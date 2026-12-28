@@ -177,11 +177,33 @@ export async function listReservations(req, res) {
 
   const term = String(search).trim()
   if (term) {
+    // Matches every column the Bookings table actually shows — not just
+    // guest/code — so typing a room number, room type, status label, or
+    // amount finds the booking too, same as scanning the table by eye would.
     const regex = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
-    const matchingGuests = await Guest.find({ tenantId: req.auth.tenantId, $or: [{ name: regex }, { phone: regex }] })
-      .select("_id")
-      .lean()
-    baseQuery.$or = [{ reservationCode: regex }, { guestId: { $in: matchingGuests.map((g) => g._id) } }]
+    const [matchingGuests, matchingRooms, matchingRoomTypes] = await Promise.all([
+      Guest.find({ tenantId: req.auth.tenantId, $or: [{ name: regex }, { phone: regex }] }).select("_id").lean(),
+      Room.find({ tenantId: req.auth.tenantId, propertyId, roomNumber: regex }).select("_id").lean(),
+      RoomType.find({ tenantId: req.auth.tenantId, propertyId, name: regex }).select("_id").lean(),
+    ])
+    // "Upcoming"/"Checked in"/"Checked out"/"Cancelled" — same labels
+    // StatusBadge.jsx shows, so searching what's on screen actually works.
+    const STATUS_LABELS = { confirmed: "Upcoming", checked_in: "Checked in", checked_out: "Checked out", cancelled: "Cancelled" }
+    const matchingStatuses = Object.entries(STATUS_LABELS)
+      .filter(([, label]) => regex.test(label))
+      .map(([value]) => value)
+
+    baseQuery.$or = [
+      { reservationCode: regex },
+      { guestId: { $in: matchingGuests.map((g) => g._id) } },
+      { "rooms.roomId": { $in: matchingRooms.map((r) => r._id) } },
+      { "rooms.roomTypeId": { $in: matchingRoomTypes.map((r) => r._id) } },
+      // Amount columns (Total/Due) — substring match against the plain
+      // number as text, e.g. searching "21420" finds a ₹21,420 total.
+      { $expr: { $regexMatch: { input: { $toString: "$pricing.totalAmount" }, regex: term } } },
+      { $expr: { $regexMatch: { input: { $toString: "$balanceDue" }, regex: term } } },
+      ...(matchingStatuses.length ? [{ status: { $in: matchingStatuses } }] : []),
+    ]
   }
 
   // `status` — comma-separated (e.g. "confirmed" for Upcoming,
