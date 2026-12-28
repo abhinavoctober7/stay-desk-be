@@ -911,6 +911,96 @@ export async function transferRoom(req, res) {
   res.json({ reservation })
 }
 
+// Stay extension / early checkout — change a checked-in booking's checkout
+// date. check-in date is fixed once checked in (PRD.md §4.5 "manage guest
+// stay extensions"); this covers both directions (later = extension,
+// earlier = early checkout) through one endpoint since the mechanics are
+// identical either way. Reuses the exact free-then-reserve idiom
+// updateReservation/transferRoom already use for BookingNight rather than
+// computing a nights-added/nights-removed delta — simpler and correct for
+// both directions at once. Pricing is recomputed via computePricing (same
+// formula createReservation/updateReservation use) for the new night count,
+// preserving whatever charges/discounts/payments are already on the ledger.
+export async function changeCheckoutDate(req, res) {
+  const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
+  if (!reservation) return res.status(404).json({ error: "Booking not found." })
+  if (reservation.status !== "checked_in") return badRequest(res, "Only a checked-in booking's checkout date can be changed.")
+
+  const newCheckOutDate = parseDate(req.body?.checkOutDate)
+  if (!newCheckOutDate) return badRequest(res, "Select a valid checkout date.")
+  if (newCheckOutDate <= reservation.checkInDate) return badRequest(res, "Checkout date must be after check-in date.")
+  if (newCheckOutDate < todayDateOnly()) return badRequest(res, "Checkout date can't be in the past.")
+  if (newCheckOutDate.getTime() === reservation.checkOutDate.getTime()) return badRequest(res, "Select a different checkout date.")
+
+  const oldCheckOutDate = reservation.checkOutDate
+  const nights = nightsBetween(reservation.checkInDate, newCheckOutDate)
+  const { subtotal, taxAmount } = computePricing({ rooms: reservation.rooms, nights, taxInclusive: reservation.taxInclusive })
+  const roomIds = reservation.rooms.map((r) => r.roomId)
+  const stayNights = nightsForStay(reservation.checkInDate, newCheckOutDate)
+
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      // Free this booking's own nights first — same reasoning as
+      // updateReservation: otherwise the conflict re-check below would see
+      // this reservation's own current nights as conflicting with itself.
+      await BookingNight.deleteMany({ reservationId: reservation._id }, { session })
+
+      const conflict = await findConflictingReservation({
+        roomIds,
+        checkInDate: reservation.checkInDate,
+        checkOutDate: newCheckOutDate,
+        excludeReservationId: reservation._id,
+        session,
+      })
+      if (conflict) {
+        throw Object.assign(
+          new Error(`One or more rooms are already booked for the extended dates (${conflict.reservationCode}).`),
+          { status: 409, conflict: true }
+        )
+      }
+
+      reservation.checkOutDate = newCheckOutDate
+      reservation.pricing.subtotal = subtotal
+      reservation.pricing.taxAmount = taxAmount
+      applyLedgerTotals(reservation)
+      reservation.history.push({
+        action: "checkout_date_changed",
+        by: req.auth.userId ?? null,
+        note: `${oldCheckOutDate.toISOString().slice(0, 10)} → ${newCheckOutDate.toISOString().slice(0, 10)}`,
+      })
+      await reservation.save({ session })
+
+      await BookingNight.insertMany(
+        stayNights.flatMap((date) =>
+          roomIds.map((roomId) => ({
+            tenantId: reservation.tenantId,
+            propertyId: reservation.propertyId,
+            roomId,
+            date,
+            reservationId: reservation._id,
+          }))
+        ),
+        { session, ordered: true }
+      )
+    })
+  } catch (err) {
+    await session.endSession()
+    const target = duplicateKeyTarget(err)
+    if (target === "room_night" || err.conflict) {
+      return res.status(409).json({
+        error: err.conflict ? err.message : "One or more rooms were just booked by someone else for the extended dates.",
+      })
+    }
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    throw err
+  }
+  await session.endSession()
+
+  await reservation.populate(RESERVATION_DETAIL_POPULATE)
+  res.json({ reservation })
+}
+
 // Booking Module payment ledger — "Cash In" plus ad-hoc post-booking
 // charges/discounts. Additive-only (no edit/delete) and blocked once a
 // booking is cancelled, since there's nothing left to settle.
