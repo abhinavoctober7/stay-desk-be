@@ -1,6 +1,7 @@
 import Property from "../models/Property.js"
 import RoomType from "../models/RoomType.js"
 import Room from "../models/Room.js"
+import { parsePagination, paginationMeta } from "../lib/pagination.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -42,12 +43,27 @@ function parseRoomTypeNumbers({ basePrice, maxOccupancy, maxChildOccupancy }) {
 }
 
 export async function listRoomTypes(req, res) {
-  const { propertyId } = req.query
+  const { propertyId, search = "", page: pageRaw } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
 
-  const roomTypes = await RoomType.find({ tenantId: req.auth.tenantId, propertyId, status: "active" })
-    .sort({ createdAt: 1 })
-    .lean()
+  const query = { tenantId: req.auth.tenantId, propertyId, status: "active" }
+  const term = String(search).trim()
+  if (term) query.name = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+
+  // RoomTypesCard's own table is backend-paginated, same opt-in-via-`page`
+  // contract as listRooms — other callers (PropertySettings' full fetch for
+  // RoomsCard's dropdown options and per-type room counts) keep getting the
+  // complete, unpaginated list.
+  if (pageRaw) {
+    const { page, limit, skip } = parsePagination({ page: pageRaw, limit: req.query.limit }, { defaultLimit: 10, maxLimit: 100 })
+    const [roomTypes, total] = await Promise.all([
+      RoomType.find(query).sort({ createdAt: 1 }).skip(skip).limit(limit).lean(),
+      RoomType.countDocuments(query),
+    ])
+    return res.json({ roomTypes, ...paginationMeta({ page, limit, total }) })
+  }
+
+  const roomTypes = await RoomType.find(query).sort({ createdAt: 1 }).lean()
 
   res.json({ roomTypes })
 }

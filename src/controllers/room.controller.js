@@ -2,6 +2,7 @@ import Property from "../models/Property.js"
 import RoomType from "../models/RoomType.js"
 import Room from "../models/Room.js"
 import { markRoomsAvailableForDates } from "../lib/roomAvailability.js"
+import { parsePagination, paginationMeta } from "../lib/pagination.js"
 
 function badRequest(res, error) {
   return res.status(400).json({ error })
@@ -13,15 +14,49 @@ async function requireOwnedProperty(req, propertyId) {
 }
 
 export async function listRooms(req, res) {
-  const { propertyId, checkInDate: checkInRaw, checkOutDate: checkOutRaw, excludeReservationId } = req.query
+  const {
+    propertyId,
+    checkInDate: checkInRaw,
+    checkOutDate: checkOutRaw,
+    excludeReservationId,
+    search = "",
+    roomTypeId,
+    floor,
+    page: pageRaw,
+  } = req.query
   if (!(await requireOwnedProperty(req, propertyId))) return res.status(404).json({ error: "Property not found." })
+
+  const query = { tenantId: req.auth.tenantId, propertyId, status: "active" }
+  const term = String(search).trim()
+  if (term) query.roomNumber = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+  if (roomTypeId) query.roomTypeId = roomTypeId
+  if (floor) query.floor = floor
+
+  // RoomsCard's own table is backend-paginated (?page=1&limit=10-style, same
+  // contract as Bookings) — opted into only when `page` is present, so every
+  // other caller (Reservations' booking grid, Room Status board,
+  // PropertySettings' full fetch for dropdown options/counts) keeps getting
+  // the complete, unpaginated list it always has.
+  if (pageRaw) {
+    const { page, limit, skip } = parsePagination({ page: pageRaw, limit: req.query.limit }, { defaultLimit: 10, maxLimit: 100 })
+    const [rooms, total] = await Promise.all([
+      Room.find(query)
+        .populate("roomTypeId", "name basePrice maxOccupancy maxChildOccupancy")
+        .sort({ createdAt: 1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Room.countDocuments(query),
+    ])
+    return res.json({ rooms, ...paginationMeta({ page, limit, total }) })
+  }
 
   // `basePrice` is populated alongside `name` so Reservations' create flow
   // (CreateReservationModal) can prefill a room's nightly rate when selected;
   // `maxOccupancy`/`maxChildOccupancy` let it cap Adults/Children to what the
   // selected rooms can actually hold — RoomsCard/RoomStatus only read `.name`
   // and ignore the extra fields.
-  const rooms = await Room.find({ tenantId: req.auth.tenantId, propertyId, status: "active" })
+  const rooms = await Room.find(query)
     .populate("roomTypeId", "name basePrice maxOccupancy maxChildOccupancy")
     .sort({ createdAt: 1 })
     .lean()
