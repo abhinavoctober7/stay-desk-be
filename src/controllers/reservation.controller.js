@@ -844,6 +844,8 @@ export async function transferRoom(req, res) {
   }).lean()
   if (!toRoom) return badRequest(res, "Select a valid room.")
 
+  const fromRoom = await Room.findById(fromRoomId).select("roomNumber").lean()
+
   const today = todayDateOnly()
   const remainingNights = nightsForStay(reservation.checkInDate, reservation.checkOutDate).filter((d) => d >= today)
 
@@ -886,7 +888,7 @@ export async function transferRoom(req, res) {
       reservation.history.push({
         action: "room_transferred",
         by: req.auth.userId ?? null,
-        note: `Room ${toRoom.roomNumber}`,
+        note: `Room ${fromRoom?.roomNumber ?? "?"} → Room ${toRoom.roomNumber}`,
       })
       await reservation.save({ session })
     })
