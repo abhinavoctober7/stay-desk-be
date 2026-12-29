@@ -4,6 +4,7 @@ import {
   getGuest,
   createGuest,
   updateGuest,
+  addGuestDocument,
   scanAadhaarDocument,
   findGuestByAadhaar,
 } from "../controllers/guest.controller.js"
@@ -19,5 +20,6 @@ router.get("/:id", getGuest)
 router.post("/", uploadGuestDocument, createGuest)
 router.post("/scan-aadhaar", uploadAadhaarScanImage, scanAadhaarDocument)
 router.patch("/:id", updateGuest)
+router.post("/:id/documents", uploadGuestDocument, addGuestDocument)
 
 export default router
