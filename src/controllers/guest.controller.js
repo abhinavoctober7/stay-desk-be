@@ -210,42 +210,6 @@ export async function scanAadhaarDocument(req, res) {
   })
 }
 
-// Attach an Aadhaar scan to an ALREADY-persisted guest — createGuest builds
-// `documents[]` once, at creation, and updateGuest below deliberately never
-// touches it; this is the one path that adds to it afterward. Used by
-// Guest Check-in's ID-capture step (PRD.md §4.5 "capture guest
-// identification details") for a returning/existing guest whose booking
-// was made without a scan on file yet. Pushes new entries rather than
-// replacing — same "one document per side actually uploaded" shape
-// createGuest uses, just appended instead of set once.
-export async function addGuestDocument(req, res) {
-  const guest = await Guest.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
-  if (!guest) return res.status(404).json({ error: "Guest not found." })
-
-  const aadhaarResult = sanitizeAadhaarNumber(req.body?.aadhaarNumber)
-  if (aadhaarResult.error) return badRequest(res, aadhaarResult.error)
-  if (!aadhaarResult.value) return badRequest(res, "Enter a valid 12-digit Aadhaar number.")
-
-  const frontFile = req.files?.idScanFront?.[0]
-  const backFile = req.files?.idScanBack?.[0]
-  if (!frontFile && !backFile) return badRequest(res, "Attach at least one scan image.")
-
-  const newDocuments = [frontFile, backFile]
-    .map((file, i) => (file ? { side: i === 0 ? "front" : "back", file } : null))
-    .filter(Boolean)
-    .map(({ side, file }) => ({
-      type: "aadhaar",
-      number: aadhaarResult.value,
-      side,
-      fileUrl: `/uploads/guest-documents/${file.filename}`,
-    }))
-
-  guest.documents.push(...newDocuments)
-  await guest.save()
-
-  res.json({ guest })
-}
-
 export async function updateGuest(req, res) {
   const guest = await Guest.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!guest) return res.status(404).json({ error: "Guest not found." })
