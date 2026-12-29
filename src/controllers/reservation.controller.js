@@ -818,14 +818,13 @@ export async function checkOutReservation(req, res) {
   res.json({ reservation })
 }
 
-// Room transfer ("room shift") — move a checked-in guest to any other
-// active room, same or different room type. Purely a housekeeping/
-// assignment change — the already-agreed nightlyRate carries over as-is
-// (no repricing/proration), only roomId/roomTypeId update. Only the NIGHTS
-// NOT YET STAYED move to the new room — nights already spent in the old
-// room keep their BookingNight rows there (nothing to free, the stay
-// already happened), matching how updateReservation only ever re-books
-// nights that still matter going forward.
+// Room transfer ("room shift") — move a checked-in guest to a different
+// active room of the SAME room type only (no price change / proration), so
+// this is purely a housekeeping/assignment change, not a pricing one. Only
+// the NIGHTS NOT YET STAYED move to the new room — nights already spent in
+// the old room keep their BookingNight rows there (nothing to free, the
+// stay already happened), matching how updateReservation only ever
+// re-books nights that still matter going forward.
 export async function transferRoom(req, res) {
   const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!reservation) return res.status(404).json({ error: "Booking not found." })
@@ -843,6 +842,9 @@ export async function transferRoom(req, res) {
     status: "active",
   }).lean()
   if (!toRoom) return badRequest(res, "Select a valid room.")
+  if (String(toRoom.roomTypeId) !== String(roomEntry.roomTypeId)) {
+    return badRequest(res, "The new room must be the same room type.")
+  }
 
   const fromRoom = await Room.findById(fromRoomId).select("roomNumber").lean()
 
