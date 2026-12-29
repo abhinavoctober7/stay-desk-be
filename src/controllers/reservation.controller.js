@@ -725,10 +725,14 @@ export async function updateReservation(req, res) {
 export async function cancelReservation(req, res) {
   const reservation = await Reservation.findOne({ _id: req.params.id, tenantId: req.auth.tenantId })
   if (!reservation) return res.status(404).json({ error: "Booking not found." })
-  // Once checked in, the guest is in the room — that's a checkout, not a
-  // cancellation (and PRD.md §7 "A reservation cannot be checked out without
-  // an appropriate check-in" implies the reverse direction is final too).
-  if (reservation.status !== "confirmed") return badRequest(res, "Only a confirmed booking can be cancelled.")
+  // Allowed from confirmed (never arrived) or checked_in (cancel regardless
+  // of how many nights have already been stayed — an explicit override of
+  // the usual "checkout, not cancel" rule, so this does erase a real stay's
+  // billing/history rather than converting it to a checkout).
+  if (!["confirmed", "checked_in"].includes(reservation.status)) {
+    return badRequest(res, "Only a confirmed or checked-in booking can be cancelled.")
+  }
+  const wasCheckedIn = reservation.status === "checked_in"
 
   const { reason } = req.body ?? {}
   reservation.status = "cancelled"
@@ -740,6 +744,13 @@ export async function cancelReservation(req, res) {
   // (roomId, date) index would keep blocking those rooms/dates forever,
   // even though the booking holding them no longer exists.
   await BookingNight.deleteMany({ reservationId: reservation._id })
+
+  // A checked-in guest's room was flipped to "occupied" at check-in — same
+  // "needs cleaning before it's bookable again" state checkOutReservation
+  // puts it in, since cancelling here doesn't mean the room was never used.
+  if (wasCheckedIn) {
+    await Room.updateMany({ _id: { $in: reservation.rooms.map((r) => r.roomId) } }, { housekeepingStatus: "dirty" })
+  }
 
   // Populate the same shape as getReservation — the frontend reuses the same
   // detail view/component for both the initial load and the post-action state.
