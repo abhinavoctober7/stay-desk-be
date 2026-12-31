@@ -18,7 +18,7 @@ export async function listRooms(req, res) {
     propertyId,
     checkInDate: checkInRaw,
     checkOutDate: checkOutRaw,
-    excludeReservationId,
+    excludeBookingId,
     search = "",
     roomTypeId,
     floor,
@@ -34,7 +34,7 @@ export async function listRooms(req, res) {
 
   // RoomsCard's own table is backend-paginated (?page=1&limit=10-style, same
   // contract as Bookings) — opted into only when `page` is present, so every
-  // other caller (Reservations' booking grid, Room Status board,
+  // other caller (Bookings' booking grid, Room Status board,
   // PropertySettings' full fetch for dropdown options/counts) keeps getting
   // the complete, unpaginated list it always has.
   if (pageRaw) {
@@ -51,8 +51,8 @@ export async function listRooms(req, res) {
     return res.json({ rooms, ...paginationMeta({ page, limit, total }) })
   }
 
-  // `basePrice` is populated alongside `name` so Reservations' create flow
-  // (CreateReservationModal) can prefill a room's nightly rate when selected;
+  // `basePrice` is populated alongside `name` so Bookings' create flow
+  // (CreateBookingModal) can prefill a room's nightly rate when selected;
   // `maxOccupancy`/`maxChildOccupancy` let it cap Adults/Children to what the
   // selected rooms can actually hold — RoomsCard/RoomStatus only read `.name`
   // and ignore the extra fields.
@@ -71,7 +71,7 @@ export async function listRooms(req, res) {
   const checkInDate = checkInRaw ? new Date(checkInRaw) : null
   const checkOutDate = checkOutRaw ? new Date(checkOutRaw) : null
   if (checkInDate && checkOutDate && !Number.isNaN(checkInDate.getTime()) && !Number.isNaN(checkOutDate.getTime())) {
-    await markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate, excludeReservationId: excludeReservationId || undefined })
+    await markRoomsAvailableForDates({ rooms, checkInDate, checkOutDate, excludeBookingId: excludeBookingId || undefined })
   }
 
   res.json({ rooms })
@@ -199,7 +199,7 @@ export async function deleteRoom(req, res) {
 // SCHEMA.md §8 housekeeping_status. This endpoint is the manual path (PRD.md
 // §4.2) — an authorized user picking any status, including setting Available
 // once a Dirty room has been cleaned. The two automatic exceptions (Occupied
-// on check-in, Dirty on checkout) are set directly by reservation.controller.js
+// on check-in, Dirty on checkout) are set directly by booking.controller.js
 // via Room.updateMany, not through here.
 const HOUSEKEEPING_STATUSES = ["available", "occupied", "dirty", "clean", "maintenance"]
 

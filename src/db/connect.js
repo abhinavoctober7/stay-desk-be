@@ -5,7 +5,7 @@ import { env } from "../config/env.js"
 // for local development/testing without installing MongoDB. Never used when
 // USE_MEMORY_DB isn't set, so production always needs a real MONGODB_URI.
 // A single-node replica set (not a plain standalone MongoMemoryServer) so
-// multi-document transactions — reservation.controller.js's createReservation
+// multi-document transactions — booking.controller.js's createBooking
 // guard — work in dev:memory too, not just against the real Atlas cluster.
 async function startMemoryServer() {
   const { MongoMemoryReplSet } = await import("mongodb-memory-server")

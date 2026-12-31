@@ -19,7 +19,7 @@ function sanitizeAadhaarNumber(value) {
   return { value: digits }
 }
 
-// Reservations search-or-create a guest by phone/name rather than picking
+// Bookings search-or-create a guest by phone/name rather than picking
 // from a fixed list — this powers that typeahead (PRD.md §4.4 "Capture guest
 // information and contact details").
 export async function searchGuests(req, res) {

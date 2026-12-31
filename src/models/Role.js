@@ -6,7 +6,7 @@ export const MODULES = [
   "dashboard",
   "roomStatus",
   "stayCalendar",
-  "reservations",
+  "bookings",
   "guestCheckInOut",
   "billing",
   "usersRoles",

@@ -93,23 +93,23 @@ room is rejected (400) rather than orphaning those rooms.
 Editing an existing room/room type's other fields isn't built yet — delete
 and recreate for now. Housekeeping status changes via this endpoint
 (`PATCH /api/rooms/:id/status`) are manual-only, for every status including
-Available — see the Reservations section below for the two narrow automatic
+Available — see the Bookings section below for the two narrow automatic
 exceptions (Occupied/Dirty), which go through `Room.updateMany` directly,
 not this endpoint.
 
-## Reservations (PRD.md §4.4, SCHEMA.md §9/§10)
+## Bookings (PRD.md §4.4, SCHEMA.md §9/§10)
 
-`Guest` is its own collection (reusable across reservations, searched by
-name/phone/email — see `GET /api/guests?search=`). `Reservation` embeds its
+`Guest` is its own collection (reusable across bookings, searched by
+name/phone/email — see `GET /api/guests?search=`). `Booking` embeds its
 room allocations (`rooms[]`, each with `roomId`/`roomTypeId`/`nightlyRate`/
 `checkIn`/`checkOut`) and a lightweight `history[]` log — per SCHEMA.md's own
-design note, these are 1:1 with the reservation and never queried
+design note, these are 1:1 with the booking and never queried
 independently, so they aren't separate collections.
 
-Creating a reservation (`createReservation`): validates the property is
+Creating a booking (`createBooking`): validates the property is
 owned by the tenant, validates every room belongs to that property, rejects
-overlapping bookings per room (`findConflictingReservation` — any
-non-cancelled reservation whose date range intersects), creates-or-reuses a
+overlapping bookings per room (`findConflictingBooking` — any
+non-cancelled booking whose date range intersects), creates-or-reuses a
 `Guest`, computes `pricing` (`subtotal` = sum of `nightlyRate * nights` per
 room; `taxAmount` = India hotel-accommodation GST on room rent, SAC 996311 —
 a fixed government slab decided per room per night and summed, not a
@@ -126,25 +126,25 @@ from `subtotal + taxAmount + sum(charges) - sum(discounts)` and
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/reservations/:id/payments` | `{ amount, method, note }` — "Cash In"; `method` is `"cash"\|"upi"\|"card"\|"bank_transfer"\|"other"`, defaults to `"cash"` |
-| POST | `/api/reservations/:id/charges` | `{ label, amount }` — e.g. room service, late checkout |
-| POST | `/api/reservations/:id/discounts` | `{ label, amount }` |
+| POST | `/api/bookings/:id/payments` | `{ amount, method, note }` — "Cash In"; `method` is `"cash"\|"upi"\|"card"\|"bank_transfer"\|"other"`, defaults to `"cash"` |
+| POST | `/api/bookings/:id/charges` | `{ label, amount }` — e.g. room service, late checkout |
+| POST | `/api/bookings/:id/discounts` | `{ label, amount }` |
 
-`reservationCode` is generated server-side (`RES-<base36 timestamp><4 hex
+`bookingCode` is generated server-side (`RES-<base36 timestamp><4 hex
 chars>`), retried up to 5 times against a uniqueness check — collisions are
 expected to be effectively impossible at this scale, the retry is just
 defense in depth.
 
-Cancelling (`PATCH /api/reservations/:id/cancel`) only works from `confirmed`
+Cancelling (`PATCH /api/bookings/:id/cancel`) only works from `confirmed`
 — not `checked_in` (check it out instead), `checked_out`, or already
 `cancelled`.
 
-Check-in/check-out (`PATCH /api/reservations/:id/check-in` /
+Check-in/check-out (`PATCH /api/bookings/:id/check-in` /
 `/check-out`) are a **minimal** slice — not the full Guest Check-in/Out
 module (PRD.md §4.5: ID capture, stay extensions, additional charges, final
 invoices — still unbuilt). They exist to drive PRD.md §4.2's two automatic
 room-status exceptions: check-in requires `confirmed` and flips every room
-in the reservation to `occupied`; check-out requires `checked_in` and flips
+in the booking to `occupied`; check-out requires `checked_in` and flips
 them to `dirty` (never straight to `available` — housekeeping must clean
 first, via the manual `PATCH /api/rooms/:id/status` endpoint). Both stamp
 `rooms[].checkIn`/`checkOut` (`actualDatetime`, `checkedInBy`/`checkedOutBy`)
@@ -162,12 +162,12 @@ user logs in again (JWTs aren't reissued on every request).
 | POST | `/api/guests` | `{ name, email, phone, nationality }` |
 | GET | `/api/guests/:id` | Get one guest |
 | PATCH | `/api/guests/:id` | Partial update |
-| GET | `/api/reservations?propertyId=&status=&search=&from=&to=` | List/filter/search (search matches reservation code or guest name/phone; `from`/`to` filter by date-range overlap) |
-| GET | `/api/reservations/:id` | Full detail, guest/rooms/createdBy/history populated |
-| POST | `/api/reservations` | `{ propertyId, guestId \| guest:{name,email,phone,nationality}, checkInDate, checkOutDate, rooms:[{roomId,nightlyRate}], advancePaid }` |
-| PATCH | `/api/reservations/:id/cancel` | `{ reason }` — only from `confirmed` |
-| PATCH | `/api/reservations/:id/check-in` | No body — only from `confirmed`; sets every room `occupied` |
-| PATCH | `/api/reservations/:id/check-out` | No body — only from `checked_in`; sets every room `dirty` |
+| GET | `/api/bookings?propertyId=&status=&search=&from=&to=` | List/filter/search (search matches booking code or guest name/phone; `from`/`to` filter by date-range overlap) |
+| GET | `/api/bookings/:id` | Full detail, guest/rooms/createdBy/history populated |
+| POST | `/api/bookings` | `{ propertyId, guestId \| guest:{name,email,phone,nationality}, checkInDate, checkOutDate, rooms:[{roomId,nightlyRate}], advancePaid }` |
+| PATCH | `/api/bookings/:id/cancel` | `{ reason }` — only from `confirmed` |
+| PATCH | `/api/bookings/:id/check-in` | No body — only from `confirmed`; sets every room `occupied` |
+| PATCH | `/api/bookings/:id/check-out` | No body — only from `checked_in`; sets every room `dirty` |
 
 ## Not yet wired up
 
@@ -176,7 +176,7 @@ user logs in again (JWTs aren't reissued on every request).
   `RequireAuth`/`AuthContext` gate the app on a real session (`/api/auth/me`).
 - No real WhatsApp/SMS provider — OTP codes are logged to the console outside
   production (`NODE_ENV !== "production"`).
-- No routes beyond auth + properties + reservations (billing, invoices,
+- No routes beyond auth + properties + bookings (billing, invoices,
   check-in/out, etc.) — this is Phase 1 (PRD.md §11) only.
 - No "invite a teammate" flow. `register/verify-otp` always creates a brand
   new `Tenant` + an `Admin` role with full permissions for the user it

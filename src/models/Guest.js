@@ -1,6 +1,6 @@
 import mongoose from "mongoose"
 
-// SCHEMA.md §9 `guests` — guest profiles, reusable across reservations.
+// SCHEMA.md §9 `guests` — guest profiles, reusable across bookings.
 const GuestSchema = new mongoose.Schema(
   {
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true, index: true },

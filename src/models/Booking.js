@@ -1,11 +1,11 @@
 import mongoose from "mongoose"
 
-// SCHEMA.md §10 `reservations` — core reservation document. Room allocations
-// embedded (not a separate `reservation_rooms` collection): they're always
-// created, read, and updated together with the reservation and never queried
+// SCHEMA.md §10 `bookings` — core booking document. Room allocations
+// embedded (not a separate `booking_rooms` collection): they're always
+// created, read, and updated together with the booking and never queried
 // independently at scale. Same reasoning for check-in/check-out, embedded 1:1
 // per room allocation rather than separate `check_ins`/`check_outs` collections.
-const ReservationRoomSchema = new mongoose.Schema(
+const BookingRoomSchema = new mongoose.Schema(
   {
     roomId: { type: mongoose.Schema.Types.ObjectId, ref: "Room", required: true },
     roomTypeId: { type: mongoose.Schema.Types.ObjectId, ref: "RoomType", required: true },
@@ -37,11 +37,11 @@ export const BOOKING_SOURCES = [
   "referral",
 ]
 
-const ReservationSchema = new mongoose.Schema(
+const BookingSchema = new mongoose.Schema(
   {
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: "Tenant", required: true, index: true },
     propertyId: { type: mongoose.Schema.Types.ObjectId, ref: "Property", required: true, index: true },
-    reservationCode: { type: String, required: true, trim: true, unique: true },
+    bookingCode: { type: String, required: true, trim: true, unique: true },
     guestId: { type: mongoose.Schema.Types.ObjectId, ref: "Guest", required: true },
     source: { type: String, enum: BOOKING_SOURCES, required: true },
     status: {
@@ -52,7 +52,7 @@ const ReservationSchema = new mongoose.Schema(
     },
     checkInDate: { type: Date, required: true },
     checkOutDate: { type: Date, required: true },
-    rooms: { type: [ReservationRoomSchema], validate: (v) => v.length > 0 },
+    rooms: { type: [BookingRoomSchema], validate: (v) => v.length > 0 },
     // Children don't get their own Guest record/ID documents (no KYC) —
     // adults are represented by guestId + rooms[].guestIds instead. `children`
     // is optional per-child name/age (Create Booking Step 3); `childrenCount`
@@ -79,7 +79,7 @@ const ReservationSchema = new mongoose.Schema(
     // Whether each room's nightlyRate (as entered) already included GST —
     // if so, pricing.subtotal/taxAmount were back-calculated out of it
     // rather than added on top. Purely a record of how this booking's
-    // pricing was computed (reservation.controller.js computePricing);
+    // pricing was computed (booking.controller.js computePricing);
     // doesn't affect anything after creation.
     taxInclusive: { type: Boolean, default: false },
     advancePaid: { type: Number, default: 0, min: 0 },
@@ -87,10 +87,10 @@ const ReservationSchema = new mongoose.Schema(
 
     // Client-generated key (one per Create Booking submit attempt, stable
     // across retries/double-clicks of that same attempt) — lets
-    // createReservation recognize "this exact request already succeeded"
-    // and hand back the existing reservation instead of creating a
+    // createBooking recognize "this exact request already succeeded"
+    // and hand back the existing booking instead of creating a
     // duplicate. The partial unique index below only indexes documents
-    // where it's an actual string, so the many reservations created without
+    // where it's an actual string, so the many bookings created without
     // one (or by other callers) never collide with each other.
     idempotencyKey: { type: String, default: null },
 
@@ -130,7 +130,7 @@ const ReservationSchema = new mongoose.Schema(
     cancellationReason: { type: String, trim: true, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 
-    // Reservation modification history (PRD.md §4.4 "Maintain reservation
+    // Booking modification history (PRD.md §4.4 "Maintain booking
     // modification history") — a lightweight append-only log, not a full
     // diff/audit system (see SCHEMA.md §13 `audit_logs` for that scope).
     history: [
@@ -146,12 +146,12 @@ const ReservationSchema = new mongoose.Schema(
   { timestamps: true }
 )
 
-ReservationSchema.index({ tenantId: 1, propertyId: 1 })
-ReservationSchema.index({ propertyId: 1, checkInDate: 1, checkOutDate: 1 })
-ReservationSchema.index({ "rooms.roomId": 1, checkInDate: 1, checkOutDate: 1 })
-ReservationSchema.index(
+BookingSchema.index({ tenantId: 1, propertyId: 1 })
+BookingSchema.index({ propertyId: 1, checkInDate: 1, checkOutDate: 1 })
+BookingSchema.index({ "rooms.roomId": 1, checkInDate: 1, checkOutDate: 1 })
+BookingSchema.index(
   { tenantId: 1, idempotencyKey: 1 },
   { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } }
 )
 
-export default mongoose.models.Reservation || mongoose.model("Reservation", ReservationSchema)
+export default mongoose.models.Booking || mongoose.model("Booking", BookingSchema)
