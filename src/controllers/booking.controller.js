@@ -280,6 +280,7 @@ export async function createBooking(req, res) {
     checkOutDate: checkOutRaw,
     rooms,
     advancePaid,
+    advancePaymentMethod,
     taxInclusive,
     idempotencyKey: idempotencyKeyRaw,
   } = req.body ?? {}
@@ -388,6 +389,7 @@ export async function createBooking(req, res) {
 
   const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
   if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
+  if (advance > 0 && !PAYMENT_METHODS.includes(advancePaymentMethod)) return badRequest(res, "Select how the advance was paid.")
 
   // Every calendar night this booking occupies each selected room — exactly
   // what BookingNight's unique(roomId, date) index locks below, so two
@@ -455,6 +457,7 @@ export async function createBooking(req, res) {
             pricing: { subtotal, taxAmount, totalAmount, currency: property.currency || "INR" },
             taxInclusive: Boolean(taxInclusive),
             advancePaid: advance,
+            advancePaymentMethod: advance > 0 ? advancePaymentMethod : null,
             balanceDue: Math.max(0, totalAmount - advance),
             idempotencyKey,
             createdBy: req.auth.userId ?? null,
@@ -536,6 +539,7 @@ export async function updateBooking(req, res) {
     checkOutDate: checkOutRaw,
     rooms,
     advancePaid,
+    advancePaymentMethod,
     taxInclusive,
   } = req.body ?? {}
 
@@ -616,6 +620,7 @@ export async function updateBooking(req, res) {
 
   const advance = advancePaid === "" || advancePaid == null ? 0 : Number(advancePaid)
   if (!Number.isFinite(advance) || advance < 0) return badRequest(res, "Enter a valid advance payment amount.")
+  if (advance > 0 && !PAYMENT_METHODS.includes(advancePaymentMethod)) return badRequest(res, "Select how the advance was paid.")
 
   const stayNights = nightsForStay(checkInDate, checkOutDate)
   const bookingRoomIds = bookingRooms.map((r) => r.roomId)
@@ -681,6 +686,7 @@ export async function updateBooking(req, res) {
       booking.rooms = bookingRooms
       booking.taxInclusive = Boolean(taxInclusive)
       booking.advancePaid = advance
+      booking.advancePaymentMethod = advance > 0 ? advancePaymentMethod : null
       booking.pricing.subtotal = subtotal
       booking.pricing.taxAmount = taxAmount
       // Preserves any charges/discounts/payments already on the ledger —
@@ -734,10 +740,19 @@ export async function cancelBooking(req, res) {
   }
   const wasCheckedIn = booking.status === "checked_in"
 
-  const { reason } = req.body ?? {}
+  const { reason, refunded } = req.body ?? {}
   booking.status = "cancelled"
   booking.cancellationReason = reason ? String(reason).trim() : null
-  booking.history.push({ action: "cancelled", by: req.auth.userId ?? null, note: booking.cancellationReason })
+  // Only meaningful when there was actually an advance to refund — recorded
+  // as `null` (not false) otherwise so "no advance" and "kept the advance"
+  // stay distinguishable.
+  booking.advanceRefunded = booking.advancePaid > 0 ? Boolean(refunded) : null
+  const refundNote = booking.advanceRefunded == null ? null : booking.advanceRefunded ? "Advance refunded" : "Advance not refunded"
+  booking.history.push({
+    action: "cancelled",
+    by: req.auth.userId ?? null,
+    note: [booking.cancellationReason, refundNote].filter(Boolean).join(" — ") || null,
+  })
   await booking.save()
 
   // Free up this booking's nights — otherwise BookingNight's unique

@@ -83,6 +83,10 @@ const BookingSchema = new mongoose.Schema(
     // doesn't affect anything after creation.
     taxInclusive: { type: Boolean, default: false },
     advancePaid: { type: Number, default: 0, min: 0 },
+    // How the advance was collected — same method set as payments[].method,
+    // but a plain top-level field since advancePaid itself isn't a row in
+    // that array. Only meaningful when advancePaid > 0.
+    advancePaymentMethod: { type: String, enum: ["cash", "upi", "card", "bank_transfer", "other"], default: null },
     balanceDue: { type: Number, required: true },
 
     // Client-generated key (one per Create Booking submit attempt, stable
@@ -128,6 +132,12 @@ const BookingSchema = new mongoose.Schema(
     ],
 
     cancellationReason: { type: String, trim: true, default: null },
+    // Whether the advance payment was refunded at cancellation time — a
+    // record of staff's decision, not a real money movement (the app has no
+    // payment gateway integration or cancellation-policy config to compute
+    // an automatic refund amount from). `null` until the booking is actually
+    // cancelled; meaningless otherwise.
+    advanceRefunded: { type: Boolean, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 
     // Booking modification history (PRD.md §4.4 "Maintain booking
